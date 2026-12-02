@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+IMPECCABLE_SKILL_DIR=$(CDPATH= cd -- "$dir/.." && pwd)
+IMPECCABLE_SELF=$0
+export IMPECCABLE_SKILL_DIR IMPECCABLE_SELF
+exec "$dir/../../../../.agents/skills/impeccable/scripts/impeccable" "$@"

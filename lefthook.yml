@@ -1,0 +1,13 @@
+assert_lefthook_installed: true
+pre-commit:
+  piped: true
+  jobs:
+    - name: staged-whitespace
+      run: git diff --cached --check
+    - name: plugin-lint
+      run: pnpm run lint
+
+pre-push:
+  jobs:
+    - name: typecheck
+      run: pnpm run typecheck

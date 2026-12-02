@@ -1,0 +1,7 @@
+{
+  "compilerOptions": {
+    "incremental": false
+  },
+  "extends": "./tsconfig.json",
+  "include": ["src/types/i18next.d.ts", "tests/types/i18next-keys.test.ts"]
+}

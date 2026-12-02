@@ -1,0 +1,36 @@
+{
+  "name": "dsh-tool-ecad-selection",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Workspace for the DSH ECAD Selection plugin",
+  "scripts": {
+    "build": "pnpm --filter @huaqiu/dsh-tool-ecad-selection run build",
+    "build:dsh-plugin": "pnpm run build",
+    "check": "pnpm --filter @huaqiu/dsh-tool-ecad-selection run check",
+    "check:dsh-plugin": "pnpm run check",
+    "format:check": "pnpm --filter @huaqiu/dsh-tool-ecad-selection run format:check",
+    "hooks:install": "lefthook install",
+    "hooks:pre-commit": "lefthook run pre-commit",
+    "hooks:pre-push": "lefthook run pre-push",
+    "lint": "pnpm --filter @huaqiu/dsh-tool-ecad-selection run lint",
+    "package:dsh-plugin": "pnpm --filter @huaqiu/dsh-tool-ecad-selection run package:plugin",
+    "test": "pnpm --filter @huaqiu/dsh-tool-ecad-selection run test",
+    "test:browser": "pnpm --filter @huaqiu/dsh-tool-ecad-selection run test:browser",
+    "typecheck": "pnpm --filter @huaqiu/dsh-tool-ecad-selection run typecheck"
+  },
+  "devDependencies": {
+    "@lobehub/eslint-config": "2.1.5",
+    "@lobehub/prettier-config": "2.1.5",
+    "@tanstack/eslint-plugin-query": "^5.91.4",
+    "eslint": "10.7.0",
+    "lefthook": "2.2.1",
+    "prettier": "3.8.1",
+    "prettier-plugin-packagejson": "^3.0.2",
+    "prettier-plugin-sh": "^0.19.0",
+    "prettier-plugin-sort-json": "^4.2.0"
+  },
+  "packageManager": "pnpm@11.11.0",
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}

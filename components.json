@@ -1,0 +1,24 @@
+{
+  "$schema": "https://ui.shadcn.com/schema.json",
+  "aliases": {
+    "components": "@/components",
+    "utils": "@/utils/common/classnames",
+    "ui": "@/components/ui",
+    "lib": "@/libs",
+    "hooks": "@/hooks/common"
+  },
+  "iconLibrary": "lucide",
+  "registries": {
+    "@diceui": "https://diceui.com/r/{name}.json"
+  },
+  "rsc": false,
+  "style": "new-york",
+  "tailwind": {
+    "config": "tailwind.config.ts",
+    "css": "src/styles/globals.css",
+    "baseColor": "neutral",
+    "cssVariables": true,
+    "prefix": ""
+  },
+  "tsx": true
+}

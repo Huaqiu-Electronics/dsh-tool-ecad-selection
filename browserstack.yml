@@ -1,0 +1,37 @@
+userName: ${BROWSERSTACK_USERNAME}
+accessKey: ${BROWSERSTACK_ACCESS_KEY}
+framework: playwright
+
+projectName: xinling-search
+buildName: ai-search-compatibility
+buildIdentifier: '#${BUILD_NUMBER}'
+
+platforms:
+  # BrowserStack Playwright supports Chrome 83+, so this is the closest
+  # enforceable baseline for `chrome >= 79` in browserslist.
+  - os: Windows
+    osVersion: 10
+    browserName: chrome
+    browserVersion: 83
+
+  # WebKit baseline for Safari compatibility checks.
+  - os: OS X
+    osVersion: Mojave
+    browserName: playwright-webkit
+
+  # Real iOS Safari compatibility check (aligned with `ios >= 12`).
+  - deviceName: iPhone XS
+    osVersion: 12
+    browserName: playwright-webkit
+
+  # Android compatibility check (closest enforceable baseline to `android >= 6`).
+  - deviceName: Samsung Galaxy S10
+    osVersion: 9.0
+    browserName: chrome
+
+parallelsPerPlatform: 1
+browserstackLocal: false
+debug: true
+networkLogs: true
+testObservability: true
+source: ai-search-next-compat-gate

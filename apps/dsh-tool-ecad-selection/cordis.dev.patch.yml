@@ -1,0 +1,4 @@
+# Local-only overlay for `dsh --profile web --patch <this file>`.
+# Keep cordis.patch.yml as the production configuration.
+- id: ecad-selection
+  config: {}

@@ -1,0 +1,89 @@
+{
+  "name": "@huaqiu/dsh-tool-ecad-selection",
+  "version": "0.1.0",
+  "private": true,
+  "description": "DSH plugin for ECAD preview selection",
+  "keywords": [
+    "deepseek-harness",
+    "dsh-plugin",
+    "ecad",
+    "selection"
+  ],
+  "license": "UNLICENSED",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./lib/types/index.d.ts",
+      "default": "./lib/index.js"
+    },
+    "./client": {
+      "types": "./lib/types/client/index.d.ts",
+      "default": "./lib/client.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "main": "lib/index.js",
+  "types": "lib/types/index.d.ts",
+  "files": [
+    "lib/index.js",
+    "lib/client.js",
+    "lib/client.js.map",
+    "lib/types/**/*.d.ts",
+    "cordis.patch.yml",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "node -e \"require('node:fs').rmSync('lib',{recursive:true,force:true})\" && tsc -b --force && node scripts/prune-public-types.mjs && tsdown",
+    "check": "pnpm run check:source-layout && pnpm run format:check && pnpm run lint && pnpm run typecheck && pnpm run test",
+    "check:source-layout": "node scripts/check-source-layout.mjs",
+    "doctor": "react-doctor . --scope full --no-dead-code --lint --no-score",
+    "format:check": "prettier --check --ignore-unknown .",
+    "lint": "eslint \"src/**/*.{ts,tsx}\" \"tests/**/*.{ts,tsx}\" \"scripts/**/*.mjs\" \"*.config.{ts,mjs}\" --max-warnings=0 --no-error-on-unmatched-pattern",
+    "prepack": "pnpm run build",
+    "package:plugin": "pnpm pack --pack-destination dist",
+    "test": "vitest run --passWithNoTests && pnpm run test:browser",
+    "test:browser": "vitest run --config vitest.browser.config.ts --passWithNoTests",
+    "test:integration": "vitest run --config vitest.integration.config.ts --passWithNoTests",
+    "test:unit": "vitest run --config vitest.unit.config.ts --passWithNoTests",
+    "typecheck": "tsc -p tsconfig.vitest.json --pretty false"
+  },
+  "devDependencies": {
+    "@deepseek-ai/cordis": "^4.0.5",
+    "@types/node": "^24.3.0",
+    "@types/react": "^18.3.24",
+    "@types/react-dom": "^18.3.7",
+    "@vitejs/plugin-react": "^6.0.2",
+    "@vitest/browser-playwright": "4.1.10",
+    "autoprefixer": "^10.4.21",
+    "playwright": "1.58.2",
+    "postcss": "^8.5.6",
+    "react": "^18.3.1",
+    "react-doctor": "0.9.11",
+    "react-dom": "^18.3.1",
+    "tailwindcss": "3.4.19",
+    "tsdown": "^0.15.6",
+    "typescript": "^5.9.3",
+    "vitest": "4.1.10",
+    "vitest-browser-react": "2.2.0"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.0.5"
+  },
+  "engines": {
+    "node": "^22.19.0 || >=24.0.0"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/",
+    "tag": "latest"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": []
+    }
+  }
+}
