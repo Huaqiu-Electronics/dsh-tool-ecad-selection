@@ -7,7 +7,7 @@ import type {
   SelectionScope,
   SelectionSnapshot,
 } from './selection.ts';
-import { freezeData } from './selection.ts';
+import { freezeData, selectionKey } from './selection.ts';
 
 type Preview = { scope: SelectionScope; previewId: string };
 type SessionSelections = {
@@ -68,22 +68,24 @@ export class SelectionStore {
     }
   }
 
-  commit({ scope }: Preview, operation: SelectionOperation): SelectionSnapshot {
-    const session = this.session(scope.sessionId);
-    const previous = session.boards.get(scope.boardId);
-    if (!previous) {
-      throw new Error('PCB preview is no longer registered');
+  commit(scope: SelectionScope, operation: SelectionOperation): SelectionSnapshot | undefined {
+    const session = this.sessions.get(scope.sessionId);
+    const previous = session?.boards.get(scope.boardId);
+    if (!session || !previous) {
+      return undefined;
     }
     const items = new Map(
-      operation.mode === 'replace' ? [] : previous.items.map((item) => [item.id, item] as const),
+      operation.mode === 'replace'
+        ? []
+        : previous.items.map((item) => [selectionKey(item), item] as const),
     );
     if (operation.mode === 'remove') {
       for (const item of operation.items) {
-        items.delete(item.id);
+        items.delete(selectionKey(item));
       }
     } else {
       for (const item of operation.items) {
-        items.set(item.id, item);
+        items.set(selectionKey(item), item);
       }
     }
     const nextItems = Array.from(items.values());
@@ -91,7 +93,7 @@ export class SelectionStore {
       return previous;
     }
     const snapshot = freezeData({
-      scope,
+      scope: previous.scope,
       selectionRevision: previous.selectionRevision + 1,
       items: nextItems,
     });

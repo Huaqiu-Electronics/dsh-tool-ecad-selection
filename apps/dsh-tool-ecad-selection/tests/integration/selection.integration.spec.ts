@@ -9,8 +9,8 @@ import { appendSelectionDraft } from '../../src/client/draft.ts';
 import * as clientEntry from '../../src/client/index.tsx';
 import { SelectionClient } from '../../src/client/selection-client.ts';
 import type { HostContext } from '../../src/host.ts';
-import { registerHost } from '../../src/host.ts';
-import type { PcbFootprintItem, SelectionSnapshot } from '../../src/selection.ts';
+import { createHostSelectionService, registerHost } from '../../src/host.ts';
+import type { PcbFootprintItem, PcbSelectionItem, SelectionSnapshot } from '../../src/selection.ts';
 import { SelectionStore } from '../../src/store.ts';
 
 const footprint: PcbFootprintItem = {
@@ -20,6 +20,19 @@ const footprint: PcbFootprintItem = {
   value: 'MCU',
   data: { pads: [{ number: '1', net: { name: 'GND' } }] },
 };
+
+const boardObjects: PcbSelectionItem[] = [
+  footprint,
+  { kind: 'pcb-track', id: footprint.id, data: { layer: 'In1.Cu', width: 0.25 } },
+  {
+    kind: 'pcb-pad',
+    id: 'pad-1',
+    footprintId: footprint.id,
+    reference: 'U1',
+    data: { number: '1' },
+  },
+  { kind: 'pcb-via', id: 'via-1', data: { layers: ['F.Cu', 'B.Cu'], size: 0.6, drill: 0.3 } },
+];
 
 it('activates the browser selection service and composer dock in a Cordis plugin context', async () => {
   const ctx = new Context();
@@ -37,6 +50,7 @@ it('activates the browser selection service and composer dock in a Cordis plugin
   const plugin = await ctx.plugin(clientEntry);
   try {
     expect(ctx.get('ecadPreviewSelectionBinding')?.registerPreview).toBeTypeOf('function');
+    expect(ctx.get('ecadPreviewSelection')?.remove).toBeTypeOf('function');
     expect(register).toHaveBeenCalledWith(
       expect.objectContaining({ name: 'conversation.input.dock', id: 'ecad-preview-selection' }),
       expect.any(Function),
@@ -48,10 +62,11 @@ it('activates the browser selection service and composer dock in a Cordis plugin
   }
 });
 
-it('shares committed details across preview clients and keeps boards and sessions isolated', async () => {
+it('shares changes from preview and standalone publishers without crossing boards or sessions', async () => {
   const cwd = await mkdtemp(path.join(tmpdir(), 'ecad-selection-'));
   const first = new SelectionClient(vi.fn());
   const second = new SelectionClient(vi.fn());
+  const publisher = new SelectionClient(vi.fn());
   const store = new SelectionStore(vi.fn());
   const sessions = new Map(['s1', 's2'].map((id) => [id, { id, header: { cwd } }]));
   let handle: ((request: Request) => Promise<Response>) | undefined;
@@ -68,12 +83,24 @@ it('shares committed details across preview clients and keeps boards and session
       },
     },
   } as unknown as HostContext;
+  const hostPublisher = createHostSelectionService(context, store);
   registerHost(context, store);
-  vi.stubGlobal('fetch', (path: string, options: RequestInit) => {
+  let loseRemoveResponse = false;
+  let removeRequests = 0;
+  vi.stubGlobal('fetch', async (path: string, options: RequestInit) => {
     if (!handle) {
       throw new Error('Host route is missing');
     }
-    return handle(new Request(new URL(path, 'http://localhost'), options));
+    const request = new Request(new URL(path, 'http://localhost'), options);
+    const command = (await request.clone().json()) as { action: string };
+    const response = await handle(request);
+    if (command.action === 'remove') {
+      removeRequests += 1;
+      if (loseRemoveResponse) {
+        throw new Error('Connection lost after sending removal');
+      }
+    }
+    return response;
   });
   try {
     const board = path.join(cwd, 'pcb.kicad_pcb');
@@ -88,29 +115,81 @@ it('shares committed details across preview clients and keeps boards and session
     const otherSession = await second.registerPreview({ sessionId: 's2', resource: board });
     expect(a.scope).toEqual(b.scope);
     await a.activate();
+    const firstChanges = vi.fn();
     const changes = vi.fn();
+    a.subscribe(firstChanges);
     b.subscribe(changes);
-    const updated = await a.commit({ mode: 'replace', items: [footprint] });
+    publisher.service.subscribeCurrent('s1', vi.fn());
+    const updated = await a.commit({ mode: 'replace', items: boardObjects });
     await vi.waitFor(() => expect(changes).toHaveBeenLastCalledWith(updated), { timeout: 1800 });
-    expect(store.reader.getCurrent('s1')?.items).toEqual([footprint]);
-    expect(first.reader.getCurrent('s1')?.items).toEqual([footprint]);
+    expect(store.reader.getCurrent('s1')?.items).toEqual(boardObjects);
+    expect(first.reader.getCurrent('s1')?.items).toEqual(boardObjects);
     await otherSession.activate();
     expect(store.reader.getCurrent('s2')?.items).toEqual([]);
     await otherBoard.activate();
     expect(store.reader.getCurrent('s1')?.items).toEqual([]);
+    const footprintRef = { kind: footprint.kind, id: footprint.id };
+    const anotherFootprint = { ...footprint, id: 'fp-u2', reference: 'U2' };
+
+    await Promise.all([
+      publisher.service.remove(updated.scope, [footprintRef]),
+      a.commit({ mode: 'add', items: [anotherFootprint] }),
+    ]);
+    const remaining = [...boardObjects.slice(1), anotherFootprint];
+    const snapshot = expect.objectContaining({ scope: a.scope, items: remaining });
+    await vi.waitFor(
+      () => {
+        expect(firstChanges).toHaveBeenLastCalledWith(snapshot);
+        expect(changes).toHaveBeenLastCalledWith(snapshot);
+      },
+      { timeout: 1800 },
+    );
+    expect(store.reader.getCurrent('s1')?.scope).toEqual(otherBoard.scope);
+    expect(publisher.service.getCurrent('s1')?.scope).toEqual(otherBoard.scope);
+    expect(store.reader.getCurrent('s2')?.items).toEqual([]);
+
+    const revision = hostPublisher.getSnapshot(a.scope)?.selectionRevision;
+    const repeat = await publisher.service.remove(a.scope, [footprintRef]);
+    expect(repeat.selectionRevision).toBe(revision);
+    await expect(
+      publisher.service.remove({ ...a.scope, boardId: 'missing' }, [footprintRef]),
+    ).rejects.toMatchObject({ status: 404 });
+
     await b.activate();
-    expect(store.reader.getCurrent('s1')?.items).toEqual([footprint]);
     a.close();
-    expect(store.reader.getCurrent('s1')?.items).toEqual([footprint]);
-    await b.commit({ mode: 'remove', items: [{ kind: 'pcb-footprint', id: 'fp-u1' }] });
-    expect(store.reader.getCurrent('s1')?.items).toEqual([]);
+    expect(store.reader.getCurrent('s1')?.items).toEqual(remaining);
+    const trackRef = { kind: 'pcb-track' as const, id: footprint.id };
+    const requestsBeforeFailure = removeRequests;
+    loseRemoveResponse = true;
+    await expect(publisher.service.remove(b.scope, [trackRef])).rejects.toThrow(
+      'Connection lost after sending removal',
+    );
+    expect(removeRequests).toBe(requestsBeforeFailure + 1);
+    expect(publisher.service.getCurrent('s1')?.items).toEqual(remaining.slice(1));
+    loseRemoveResponse = false;
+
+    await expect(hostPublisher.remove(b.scope, [anotherFootprint])).resolves.toMatchObject({
+      items: boardObjects.slice(2),
+    });
+    await vi.waitFor(
+      () =>
+        expect(changes).toHaveBeenLastCalledWith(
+          expect.objectContaining({ items: boardObjects.slice(2) }),
+        ),
+      { timeout: 1800 },
+    );
+
     sessions.delete('s1');
     store.release('s1');
     await expect(b.commit({ mode: 'add', items: [footprint] })).rejects.toThrow();
+    await expect(hostPublisher.remove(b.scope, [footprintRef])).rejects.toMatchObject({
+      status: 404,
+    });
     expect(store.reader.getSnapshot(a.scope)).toBeUndefined();
   } finally {
     first.dispose();
     second.dispose();
+    publisher.dispose();
     vi.unstubAllGlobals();
     await rm(cwd, { recursive: true });
   }

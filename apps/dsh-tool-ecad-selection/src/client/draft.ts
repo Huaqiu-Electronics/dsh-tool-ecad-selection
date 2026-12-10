@@ -1,6 +1,7 @@
 import type { SelectionSnapshot } from '../selection.ts';
 
 type SessionDraft = {
+  focus?: () => void;
   addAttachments: (ids: readonly string[]) => boolean;
   removeAttachment: (id: string) => boolean;
   insertText?: (text: string, span: { start: number; end: number; draftRev: number }) => boolean;

@@ -1,13 +1,14 @@
 import type {
   ObservedSelection,
   PreviewSelectionReader,
+  PreviewSelectionService,
   RegisteredPreview,
   SelectionOperation,
   SelectionRequest,
   SelectionScope,
   SelectionSnapshot,
 } from '../selection.ts';
-import { freezeData, isPcbFootprintItem, isRecord, selectionPath } from '../selection.ts';
+import { freezeData, isPcbSelectionItem, isRecord, selectionPath } from '../selection.ts';
 
 type Listener = (value: SelectionSnapshot | undefined) => void;
 type Target = {
@@ -41,7 +42,7 @@ function hasSnapshot(value: unknown): value is SelectionSnapshot {
     hasScope(value.scope) &&
     typeof value.selectionRevision === 'number' &&
     Array.isArray(value.items) &&
-    value.items.every(isPcbFootprintItem)
+    value.items.every(isPcbSelectionItem)
   );
 }
 
@@ -107,11 +108,23 @@ export class SelectionClient {
 
   constructor(private readonly report: (error: unknown) => void) {}
 
-  readonly reader: PreviewSelectionReader = {
+  readonly service: PreviewSelectionService = {
     getCurrent: (sessionId) => this.targets.get(this.key({ sessionId }))?.value,
     getSnapshot: (scope) => this.targets.get(this.key(scope))?.value,
     subscribeCurrent: (sessionId, listener) => this.subscribe({ sessionId }, listener),
+    remove: async (scope, items) => {
+      if (this.disposed) {
+        throw new Error('The PCB selection service has stopped');
+      }
+      try {
+        return await send({ action: 'remove', scope, items }, hasSnapshot);
+      } finally {
+        await this.refreshBoardAndCurrent(scope).catch(this.report);
+      }
+    },
   };
+
+  readonly reader: PreviewSelectionReader = this.service;
 
   async registerPreview(input: {
     sessionId: string;

@@ -26,21 +26,30 @@ This workspace builds the `@huaqiu/dsh-tool-ecad-selection` plugin for DSH. The 
 
 ## Where the selection lives
 
-The host keeps immutable snapshots in memory, keyed by `sessionId` and `boardId`. Each snapshot contains the selected footprint IDs, references, values, and the footprint data supplied by the renderer. `current` follows the preview that was explicitly activated for the session. Closing that preview clears the current selection pointer. The board's snapshot is available until DSH disposes the session or the host restarts.
+The host keeps immutable snapshots in memory, keyed by `sessionId` and `boardId`. A snapshot can contain `pcb-footprint`, `pcb-track`, `pcb-pad`, and `pcb-via` items. The host identifies each item by its `kind` and `id`. The `data` field contains the parsed object. A pad also carries its parent `footprintId` and `reference`. `current` follows the preview that was explicitly activated for the session. Closing that preview clears the current selection pointer. The board's snapshot is available until DSH disposes the session or the host restarts.
 
 When a user asks the assistant from the review UI, the [draft adapter](../apps/dsh-tool-ecad-selection/src/client/draft.ts) adds the selected snapshot as `pcb-selection.json` alongside the caller's summary. The attachment reflects the selection at that moment. DSH leaves the message in the draft for the user to send.
 
-## Read the selection from another plugin
+## Read and remove selections from another plugin
 
-The [public types](../apps/dsh-tool-ecad-selection/src/selection.ts) describe the reader and preview binding. `ecadPreviewSelection` is available in the host and browser contexts. Use the session ID DSH passes to your panel, command, or tool. The host reads the current snapshot directly. The browser's `getCurrent` reads its latest cached value. Subscribe in the browser to load the current selection and receive subsequent changes.
+The [public types](../apps/dsh-tool-ecad-selection/src/selection.ts) describe the selection service and preview binding. `ecadPreviewSelection` is available in the host and browser contexts. Use the session ID DSH passes to your panel, command, or tool. The host reads the current snapshot directly. The browser's `getCurrent` reads its latest cached value. Subscribe in the browser to load the current selection and receive subsequent changes.
 
 ```ts
 const reader = ctx.get('ecadPreviewSelection');
 const unsubscribe = reader?.subscribeCurrent(sessionId, (snapshot) => {
-  renderFootprints(snapshot?.items ?? []);
+  renderFootprints(snapshot?.items.filter((item) => item.kind === 'pcb-footprint') ?? []);
 });
 ```
 
 Here, `renderFootprints` is the consuming plugin's update function. Call `unsubscribe?.()` when the panel unmounts or changes sessions. Use `getSnapshot(scope)` to read an available snapshot for a known board. Preview integrations use the browser-only binding to register a board, activate it, commit changes, and close the registration when the preview unmounts.
+
+When a user removes an object, pass the scope and the object identity from the snapshot that rendered that row.
+
+```ts
+const selection = ctx.get('ecadPreviewSelection');
+await selection?.remove?.(snapshot.scope, [{ kind: item.kind, id: item.id }]);
+```
+
+The host removes the items from the latest snapshot for that board. Removing an absent item preserves the revision. If the active preview changes before the response, the removal still targets the original board and the active preview is unaffected. The browser refreshes its subscriptions after the request. Use the subscription to render the resulting selection. After an ambiguous network failure, refresh before the user retries the removal.
 
 See the [product reference](../PRODUCT.md) for supported behavior, [development](development.md) for the standalone launcher, and [verification](testing.md) for test coverage.

@@ -29,7 +29,7 @@ export function apply(ctx: ClientContext): void {
   const client = new SelectionClient((error) => {
     ctx.logger?.warn(error instanceof Error ? error.message : 'Could not read the PCB selection');
   });
-  ctx.provide('ecadPreviewSelection', client.reader);
+  ctx.provide('ecadPreviewSelection', client.service);
   ctx.provide('ecadPreviewSelectionBinding', {
     registerPreview: (input) => client.registerPreview(input),
     appendSelectionDraft: (sessionId, prompt, snapshot) =>
@@ -57,7 +57,18 @@ export function apply(ctx: ClientContext): void {
             inject: (sessionId) => ({ sessionId }),
           },
           ({ sessionId }) => (
-            <SelectionDock key={sessionId} reader={client.reader} sessionId={sessionId} />
+            <SelectionDock
+              key={sessionId}
+              reader={client.service}
+              remove={client.service.remove}
+              sessionId={sessionId}
+              focusComposer={() => {
+                const scope = ctx.sessions?.scope(sessionId);
+                if (scope) {
+                  ctx.conversation?.input.for(scope).focus?.();
+                }
+              }}
+            />
           ),
         ),
       ),

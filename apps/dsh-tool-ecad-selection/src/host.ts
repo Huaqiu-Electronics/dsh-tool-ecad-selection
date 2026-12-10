@@ -4,8 +4,13 @@ import path from 'node:path';
 
 import type { Context } from '@deepseek-ai/cordis';
 
-import type { SelectionOperation } from './selection.ts';
-import { isFootprintRef, isPcbFootprintItem, isRecord, selectionPath } from './selection.ts';
+import type {
+  PreviewSelectionService,
+  SelectionOperation,
+  SelectionScope,
+  SelectionSnapshot,
+} from './selection.ts';
+import { isPcbSelectionItem, isPcbSelectionRef, isRecord, selectionPath } from './selection.ts';
 import type { SelectionStore } from './store.ts';
 
 type Session = { id: string; header: { cwd?: string } };
@@ -50,13 +55,13 @@ function operationFrom(value: unknown): SelectionOperation {
     throw new SelectionRequestError(400, 'Invalid selection operation');
   }
   const items: unknown[] = value.items;
-  if (value.mode === 'remove' && items.every(isFootprintRef)) {
+  if (value.mode === 'remove' && items.every(isPcbSelectionRef)) {
     return { mode: value.mode, items };
   }
-  if (value.mode !== 'remove' && items.every(isPcbFootprintItem)) {
+  if (value.mode !== 'remove' && items.every(isPcbSelectionItem)) {
     return { mode: value.mode, items };
   }
-  throw new SelectionRequestError(400, 'Incomplete PCB footprint data');
+  throw new SelectionRequestError(400, 'Incomplete PCB selection data');
 }
 
 async function boardIdentity(session: Session, resource: string): Promise<string> {
@@ -85,6 +90,48 @@ function liveSession(ctx: HostContext, id: unknown): Session {
     throw new SelectionRequestError(404, 'The session is closed or unavailable');
   }
   return session;
+}
+
+function commitSelection(
+  store: SelectionStore,
+  scope: SelectionScope,
+  operation: SelectionOperation,
+): SelectionSnapshot {
+  const snapshot = store.commit(scope, operation);
+  if (!snapshot) {
+    throw new SelectionRequestError(404, 'The PCB selection is unavailable for this board');
+  }
+  return snapshot;
+}
+
+function removeSelection(
+  ctx: HostContext,
+  store: SelectionStore,
+  scope: unknown,
+  items: unknown,
+): SelectionSnapshot {
+  if (!isRecord(scope) || !textField(scope.sessionId) || !textField(scope.boardId)) {
+    throw new SelectionRequestError(400, 'Invalid PCB selection scope');
+  }
+  if (!Array.isArray(items) || !items.every(isPcbSelectionRef)) {
+    throw new SelectionRequestError(400, 'Invalid PCB selection references');
+  }
+  liveSession(ctx, scope.sessionId);
+  return commitSelection(
+    store,
+    { sessionId: scope.sessionId, boardId: scope.boardId },
+    { mode: 'remove', items },
+  );
+}
+
+export function createHostSelectionService(
+  ctx: HostContext,
+  store: SelectionStore,
+): PreviewSelectionService {
+  return {
+    ...store.reader,
+    remove: async (scope, items) => removeSelection(ctx, store, scope, items),
+  };
 }
 
 async function handle(
@@ -121,6 +168,9 @@ async function handle(
       const revision = typeof message.revision === 'number' ? message.revision : undefined;
       return ok(store.observe(id, boardId, knownBoardId, epoch, revision));
     }
+    if (message.action === 'remove') {
+      return ok(removeSelection(ctx, store, message.scope, message.items));
+    }
     const preview =
       typeof message.previewId === 'string' ? store.preview(message.previewId) : undefined;
     if (!preview) {
@@ -137,7 +187,7 @@ async function handle(
         return ok(null);
       }
       case 'commit': {
-        return ok(store.commit(preview, operationFrom(message.operation)));
+        return ok(commitSelection(store, preview.scope, operationFrom(message.operation)));
       }
       default: {
         throw new SelectionRequestError(400, 'Invalid selection operation');
