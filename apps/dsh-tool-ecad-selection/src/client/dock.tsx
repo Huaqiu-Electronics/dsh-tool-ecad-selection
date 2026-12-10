@@ -204,100 +204,108 @@ export function SelectionDock({
   const unit = items.every((item) => item.kind === 'pcb-footprint') ? 'footprint' : 'object';
 
   return (
-    <div
-      style={{ position: 'relative', display: 'inline-block', maxWidth: '100%' }}
-      onMouseEnter={() => setPanel(showPreview)}
-      onMouseLeave={() => setPanel(hidePreview)}
-      onBlur={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget)) {
-          setPanel(hidePreview);
-        }
-      }}
-      onKeyDown={(event) => {
-        if (event.key === 'Escape' && open) {
-          event.currentTarget.querySelector('button')?.focus();
-          setPanel('closed');
-          event.stopPropagation();
-        }
-      }}
-    >
-      <button
-        aria-controls={id}
-        aria-expanded={open}
-        ref={triggerRef}
-        type="button"
+    <div style={{ paddingInline: 'var(--dsh-composer-side-clearance, 0px)' }}>
+      <div
         style={{
-          background: 'transparent',
-          color: 'inherit',
-          border: '1px solid currentColor',
-          borderRadius: 8,
-          padding: '4px 8px',
-          textAlign: 'left',
-          cursor: 'pointer',
+          position: 'relative',
+          inlineSize: '100%',
+          maxInlineSize: 'var(--dsh-composer-card-max-width, 100%)',
+          marginInline: 'auto',
         }}
-        onClick={() => setPanel((current) => (current === 'pinned' ? 'closed' : 'pinned'))}
-        onFocus={() => setPanel(showPreview)}
+        onMouseEnter={() => setPanel(showPreview)}
+        onMouseLeave={() => setPanel(hidePreview)}
+        onBlur={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget)) {
+            setPanel(hidePreview);
+          }
+        }}
+        onKeyDown={(event) => {
+          if (event.key === 'Escape' && open) {
+            event.currentTarget.querySelector('button')?.focus();
+            setPanel('closed');
+            event.stopPropagation();
+          }
+        }}
       >
-        {items.length} PCB {unit}
-        {items.length === 1 ? '' : 's'} selected · {items.slice(0, 4).map(itemLabel).join(', ')}
-        {items.length > 4 ? ` +${items.length - 4}` : ''}
-      </button>
-      {open ? (
-        <div
-          aria-label="PCB selection details"
-          id={id}
-          ref={detailsRef}
-          role="region"
+        <button
+          aria-controls={id}
+          aria-expanded={open}
+          ref={triggerRef}
+          type="button"
           style={{
-            position: 'absolute',
-            insetInlineStart: 0,
-            bottom: '100%',
-            zIndex: 20,
-            width: 'min(28rem, 80vw)',
-            maxHeight: 'min(25rem, 40dvh)',
-            overflow: 'auto',
-            overscrollBehavior: 'contain',
-            padding: '4px 12px',
-            border: '1px solid var(--dsw-alias-border-l2, currentColor)',
+            background: 'transparent',
+            color: 'inherit',
+            border: '1px solid currentColor',
             borderRadius: 8,
-            color: 'var(--dsw-alias-label-primary, CanvasText)',
-            backgroundColor: 'var(--dsw-alias-bg-layer-1, Canvas)',
-            fontSize: '0.875rem',
-            lineHeight: 1.45,
+            padding: '4px 8px',
+            textAlign: 'left',
+            cursor: 'pointer',
           }}
-          onFocusCapture={() => setPanel('pinned')}
-          onPointerDownCapture={() => setPanel('pinned')}
+          onClick={() => setPanel((current) => (current === 'pinned' ? 'closed' : 'pinned'))}
+          onFocus={() => setPanel(showPreview)}
         >
-          {items.map((item, index) => (
-            <SelectionRow
-              item={item}
-              key={JSON.stringify([scope.boardId, selectionKey(item)])}
-              onRemove={
-                remove &&
-                (async (button) => {
-                  const request = {
-                    boardId: scope.boardId,
-                    key: selectionKey(item),
-                    index,
-                    button,
-                  };
-                  if (button.ownerDocument.activeElement === button) {
-                    removalFocusRef.current = request;
-                  }
-                  try {
-                    await remove(scope, [{ kind: item.kind, id: item.id }]);
-                  } catch (error) {
-                    if (removalFocusRef.current === request) {
-                      removalFocusRef.current = undefined;
+          {items.length} PCB {unit}
+          {items.length === 1 ? '' : 's'} selected · {items.slice(0, 4).map(itemLabel).join(', ')}
+          {items.length > 4 ? ` +${items.length - 4}` : ''}
+        </button>
+        {open ? (
+          <div
+            aria-label="PCB selection details"
+            id={id}
+            ref={detailsRef}
+            role="region"
+            style={{
+              position: 'absolute',
+              insetInlineStart: 0,
+              bottom: '100%',
+              zIndex: 20,
+              boxSizing: 'border-box',
+              inlineSize: 'min(28rem, 100%)',
+              maxHeight: 'min(25rem, 40dvh)',
+              overflow: 'auto',
+              overscrollBehavior: 'contain',
+              padding: '4px 12px',
+              border: '1px solid var(--dsw-alias-border-l2, currentColor)',
+              borderRadius: 8,
+              color: 'var(--dsw-alias-label-primary, CanvasText)',
+              backgroundColor: 'var(--dsw-alias-bg-layer-1, Canvas)',
+              fontSize: '0.875rem',
+              lineHeight: 1.45,
+            }}
+            onFocusCapture={() => setPanel('pinned')}
+            onPointerDownCapture={() => setPanel('pinned')}
+          >
+            {items.map((item, index) => (
+              <SelectionRow
+                item={item}
+                key={JSON.stringify([scope.boardId, selectionKey(item)])}
+                onRemove={
+                  remove &&
+                  (async (button) => {
+                    const request = {
+                      boardId: scope.boardId,
+                      key: selectionKey(item),
+                      index,
+                      button,
+                    };
+                    if (button.ownerDocument.activeElement === button) {
+                      removalFocusRef.current = request;
                     }
-                    throw error;
-                  }
-                })
-              }
-            />
-          ))}
-        </div>
-      ) : null}
+                    try {
+                      await remove(scope, [{ kind: item.kind, id: item.id }]);
+                    } catch (error) {
+                      if (removalFocusRef.current === request) {
+                        removalFocusRef.current = undefined;
+                      }
+                      throw error;
+                    }
+                  })
+                }
+              />
+            ))}
+          </div>
+        ) : null}
+      </div>
     </div>
   );
 }

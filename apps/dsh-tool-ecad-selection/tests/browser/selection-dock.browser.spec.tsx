@@ -16,6 +16,63 @@ afterEach(() => {
   cleanup = undefined;
 });
 
+test('aligns the selected PCB summary with the composer card as its width changes', async () => {
+  await page.viewport(960, 640);
+  const snapshot: SelectionSnapshot = {
+    scope: { sessionId: 'test', boardId: 'board' },
+    selectionRevision: 1,
+    items: [{ kind: 'pcb-footprint', id: 'r1', reference: 'R1', value: '10k', data: {} }],
+  };
+  const reader: PreviewSelectionReader = {
+    getCurrent: () => snapshot,
+    getSnapshot: () => snapshot,
+    subscribeCurrent: (_sessionId, listener) => {
+      listener(snapshot);
+      return () => {};
+    },
+  };
+  const container = document.createElement('div');
+  container.style.setProperty('--dsh-composer-side-clearance', '16px');
+  container.style.setProperty('--dsh-composer-card-max-width', '712px');
+  document.body.append(container);
+  const root = createRoot(container);
+  cleanup = () => {
+    root.unmount();
+    container.remove();
+  };
+  root.render(
+    <>
+      <SelectionDock reader={reader} sessionId="test" />
+      <div style={{ paddingInline: 'var(--dsh-composer-side-clearance)' }}>
+        <div
+          data-testid="composer-card"
+          style={{
+            width: '100%',
+            maxWidth: 'var(--dsh-composer-card-max-width)',
+            marginInline: 'auto',
+            minHeight: 24,
+          }}
+        />
+      </div>
+    </>,
+  );
+
+  const trigger = page.getByRole('button', { name: /1 PCB footprint selected/ });
+  await expect.element(trigger).toBeVisible();
+  const composer = page.getByTestId('composer-card').element();
+  for (const width of [960, 360]) {
+    await page.viewport(width, 640);
+    expect(trigger.element().getBoundingClientRect().left).toBeCloseTo(
+      composer.getBoundingClientRect().left,
+    );
+  }
+
+  container.style.setProperty('--dsh-composer-card-max-width', 'min(calc(100% - 16px), 952px)');
+  expect(trigger.element().getBoundingClientRect().left).toBeCloseTo(
+    composer.getBoundingClientRect().left,
+  );
+});
+
 test('shows PCB fields and a pad table when a selected component is expanded', async () => {
   await page.viewport(360, 640);
   const snapshot: SelectionSnapshot = {
