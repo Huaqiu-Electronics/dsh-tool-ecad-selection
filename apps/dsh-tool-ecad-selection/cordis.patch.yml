@@ -1,3 +1,4 @@
 - insert:
     - id: ecad-selection
       name: '@huaqiu/dsh-tool-ecad-selection'
+      inject: ['sessions', 'connection']

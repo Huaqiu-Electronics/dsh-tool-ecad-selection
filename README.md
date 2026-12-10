@@ -1,6 +1,6 @@
 # DSH ECAD Selection
 
-This workspace contains the [ECAD Selection plugin](apps/dsh-tool-ecad-selection/README.md) for DSH. The plugin currently has host and browser entry points. Selection behavior is pending design.
+This workspace contains the [ECAD Selection plugin](apps/dsh-tool-ecad-selection/README.md) for DSH. It shares PCB footprint selections across previews of the same board in a DSH session and makes the current selection available to other plugins.
 
 ## Develop the plugin
 

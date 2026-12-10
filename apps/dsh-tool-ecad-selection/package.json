@@ -1,7 +1,6 @@
 {
   "name": "@huaqiu/dsh-tool-ecad-selection",
   "version": "0.1.0",
-  "private": true,
   "description": "DSH plugin for ECAD preview selection",
   "keywords": [
     "deepseek-harness",
@@ -83,7 +82,10 @@
     },
     "client": {
       "platform": "web",
-      "inject": []
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-slots",
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
     }
   }
 }
