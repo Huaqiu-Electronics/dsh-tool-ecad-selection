@@ -1,75 +1,37 @@
 import type { Context } from '@deepseek-ai/cordis';
 
 import { SelectionDock } from './dock.tsx';
-import type { DraftServices } from './draft.ts';
-import { appendSelectionDraft } from './draft.ts';
-import { SelectionClient } from './selection-client.ts';
+import { connectSelectionHost } from './selection-client.ts';
+import { ViewerSelectionManager } from './viewer-manager.ts';
 
-type DockSlot = {
+type DockSlots = {
   inject: (name: string, register: () => () => void) => () => void;
   register: (
-    options: {
-      name: string;
-      id: string;
-      order: number;
-      inject: (sessionId: string) => { sessionId: string };
-    },
-    component: (props: { sessionId: string }) => React.ReactNode,
+    options: { name: string; id: string; order: number },
+    component: () => React.ReactNode,
   ) => () => void;
 };
-type ClientContext = Context &
-  DraftServices & {
-    slots?: DockSlot;
-    logger?: { warn: (message: string) => void };
-  };
 
-export const inject = ['slots', 'sessions', 'conversation'];
+export const inject = ['slots'];
 
-export function apply(ctx: ClientContext): void {
-  const client = new SelectionClient((error) => {
-    ctx.logger?.warn(error instanceof Error ? error.message : 'Could not read the PCB selection');
-  });
-  ctx.provide('ecadPreviewSelection', client.service);
-  ctx.provide('ecadPreviewSelectionBinding', {
-    registerPreview: (input) => client.registerPreview(input),
-    appendSelectionDraft: (sessionId, prompt, snapshot) =>
-      appendSelectionDraft(ctx, sessionId, prompt, snapshot),
-  });
+export function apply(ctx: Context & { slots?: DockSlots }): void {
+  const manager = new ViewerSelectionManager(document);
+  ctx.provide('ecadPreviewSelection', manager);
   ctx.effect(() => {
-    const refresh = client.refreshWhenVisible;
-    document.addEventListener('visibilitychange', refresh);
-    window.addEventListener('online', refresh);
+    const disconnect = connectSelectionHost(manager, window);
     return () => {
-      document.removeEventListener('visibilitychange', refresh);
-      window.removeEventListener('online', refresh);
-      client.dispose();
+      disconnect();
+      manager.dispose();
     };
   });
+
   const { slots } = ctx;
-  if (slots) {
+  if (slots !== undefined) {
     ctx.effect(() =>
       slots.inject('conversation.input.dock', () =>
         slots.register(
-          {
-            name: 'conversation.input.dock',
-            id: 'ecad-preview-selection',
-            order: 6,
-            inject: (sessionId) => ({ sessionId }),
-          },
-          ({ sessionId }) => (
-            <SelectionDock
-              key={sessionId}
-              reader={client.service}
-              remove={client.service.remove}
-              sessionId={sessionId}
-              focusComposer={() => {
-                const scope = ctx.sessions?.scope(sessionId);
-                if (scope) {
-                  ctx.conversation?.input.for(scope).focus?.();
-                }
-              }}
-            />
-          ),
+          { name: 'conversation.input.dock', id: 'ecad-preview-selection', order: 6 },
+          () => <SelectionDock reader={manager} remove={manager.remove} />,
         ),
       ),
     );
