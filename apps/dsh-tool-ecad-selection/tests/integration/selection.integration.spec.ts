@@ -1,240 +1,522 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 
-import { Context } from '@deepseek-ai/cordis';
 import { expect, it, vi } from 'vitest';
 
-import { appendSelectionDraft } from '../../src/client/draft.ts';
-import * as clientEntry from '../../src/client/index.tsx';
-import { SelectionClient } from '../../src/client/selection-client.ts';
-import type { HostContext } from '../../src/host.ts';
-import { createHostSelectionService, registerHost } from '../../src/host.ts';
-import type { PcbFootprintItem, PcbSelectionItem, SelectionSnapshot } from '../../src/selection.ts';
-import { SelectionStore } from '../../src/store.ts';
+import { readSelection } from '../../src/client/read-preview-selection.ts';
+import type { HostContext, ToolDefinition } from '../../src/host.ts';
+import type { HostSelectionService } from '../../src/index.ts';
+import { apply } from '../../src/index.ts';
+import type { SelectionQuery, SelectionSummary } from '../../src/protocol.ts';
+import { parseSelectionQuery, selectionPath, selectionTokenHeader } from '../../src/protocol.ts';
+import type { SelectionSnapshot } from '../../src/selection.ts';
+import { isRecord } from '../../src/selection.ts';
+import { SelectionBridge } from '../../src/store.ts';
 
-const footprint: PcbFootprintItem = {
-  kind: 'pcb-footprint',
-  id: 'fp-u1',
-  reference: 'U1',
-  value: 'MCU',
-  data: { pads: [{ number: '1', net: { name: 'GND' } }] },
-};
+type Route = Parameters<HostContext['webServer']['register']>[0];
+type BootstrapListener = Parameters<HostContext['on']>[1];
 
-const boardObjects: PcbSelectionItem[] = [
-  footprint,
-  { kind: 'pcb-track', id: footprint.id, data: { layer: 'In1.Cu', width: 0.25 } },
-  {
-    kind: 'pcb-pad',
-    id: 'pad-1',
-    footprintId: footprint.id,
-    reference: 'U1',
-    data: { number: '1' },
-  },
-  { kind: 'pcb-via', id: 'via-1', data: { layers: ['F.Cu', 'B.Cu'], size: 0.6, drill: 0.3 } },
-];
+async function openBridge() {
+  let route: Route | undefined;
+  let tool: ToolDefinition | undefined;
+  let service: HostSelectionService | undefined;
+  let inject: BootstrapListener | undefined;
+  const disposers: VoidFunction[] = [];
+  const context = {
+    webServer: {
+      register(next: Route) {
+        route = next;
+        return () => {
+          route = undefined;
+        };
+      },
+    },
+    tools: {
+      register(next: ToolDefinition) {
+        tool = next;
+        return () => {
+          tool = undefined;
+        };
+      },
+    },
+    on(_event: string, listen: BootstrapListener) {
+      inject = listen;
+    },
+    provide(_name: string, value: HostSelectionService) {
+      service = value;
+    },
+    effect(register: () => VoidFunction) {
+      disposers.push(register());
+    },
+  };
+  apply(context as unknown as HostContext);
+  if (route === undefined || tool === undefined || service === undefined || inject === undefined) {
+    throw new Error('Selection bridge did not register');
+  }
+  const handler = route as Route;
+  const registeredTool = tool as ToolDefinition;
+  const registeredService = service as HostSelectionService;
+  const bootstrap = inject as BootstrapListener;
+  const owner: Parameters<BootstrapListener>[0] = [];
+  const guest: Parameters<BootstrapListener>[0] = [];
+  bootstrap(owner, { principal: { kind: 'owner' } });
+  bootstrap(guest, { principal: { kind: 'guest' } });
 
-it('activates the browser selection service and composer dock in a Cordis plugin context', async () => {
-  const ctx = new Context();
-  vi.stubGlobal('document', new EventTarget());
-  vi.stubGlobal('window', new EventTarget());
-  const register = vi.fn(() => () => {});
-  const shell = await ctx.plugin((scope) => {
-    scope.provide('slots', {
-      inject: (_name: string, registerSlot: () => () => void) => registerSlot(),
-      register,
-    });
-    scope.provide('sessions', {});
-    scope.provide('conversation', {});
+  const token = owner[0]?.value;
+  if (token === undefined) {
+    throw new Error('Owner did not receive a selection capability');
+  }
+  expect(guest).toEqual([]);
+  const server = createServer((request, response) => {
+    void handler.handler(request, response);
   });
-  const plugin = await ctx.plugin(clientEntry);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  const url = 'http://127.0.0.1:' + String(port) + selectionPath;
+  const post = (message: unknown, capability = token, signal?: AbortSignal) => {
+    return fetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', [selectionTokenHeader]: capability },
+      body: JSON.stringify(message),
+      ...(signal === undefined ? {} : { signal }),
+    });
+  };
+  return {
+    post,
+    tool: registeredTool,
+    service: registeredService,
+    async close() {
+      disposers.reverse().forEach((dispose) => dispose());
+      const closed = new Promise<void>((resolve, reject) => {
+        server.close((error) => (error ? reject(error) : resolve()));
+      });
+      server.closeAllConnections();
+      await closed;
+    },
+  };
+}
+
+const object = { kind: 'pcb-footprint', id: 'a2b0-1', reference: 'U1' };
+const filePath = path.resolve('boards', 'main.kicad_pcb');
+
+it('asks the live viewer for path and object IDs; a prior summary cannot serve a tool read', async () => {
+  const host = await openBridge();
+  const clientId = 'window-1';
+  const controller = new AbortController();
+  const summaries: (SelectionSummary | undefined)[] = [];
+  const unsubscribe = host.service.subscribeCurrent((summary) => summaries.push(summary));
   try {
-    expect(ctx.get('ecadPreviewSelectionBinding')?.registerPreview).toBeTypeOf('function');
-    expect(ctx.get('ecadPreviewSelection')?.remove).toBeTypeOf('function');
-    expect(register).toHaveBeenCalledWith(
-      expect.objectContaining({ name: 'conversation.input.dock', id: 'ecad-preview-selection' }),
-      expect.any(Function),
-    );
+    expect((await host.post({ action: 'poll', clientId }, 'wrong-secret')).status).toBe(403);
+    expect(
+      (await host.post({ action: 'changed', clientId, summary: { sequence: 2, count: 3 } })).status,
+    ).toBe(204);
+    expect(
+      (await host.post({ action: 'changed', clientId, summary: { sequence: 1, count: 1 } })).status,
+    ).toBe(204);
+    expect(summaries.at(-1)).toEqual({ sequence: 2, count: 3 });
+
+    const query = { include: 'pads', references: ['U1'], net: 'GND' };
+    const read = host.tool.execute(query, { signal: controller.signal });
+    const poll = await host.post({ action: 'poll', clientId });
+    expect(poll.status).toBe(200);
+    const request = (await poll.json()) as { requestId: string; query: unknown };
+    expect(request.query).toEqual(query);
+    const live = {
+      status: 'ok',
+      source: { kind: 'pcb', filePath },
+      items: [{ ...object, pads: [{ number: '1', net: 'GND' }] }],
+    };
+    const result = { action: 'result', clientId, requestId: request.requestId, result: live };
+    expect((await host.post({ ...result, clientId: 'other' })).status).toBe(409);
+    expect((await host.post(result)).status).toBe(204);
+    await expect(read).resolves.toEqual(live);
+    expect((await host.post(result)).status).toBe(409);
+
+    const emptyRead = host.service.getCurrent();
+    const afterClear = await host.post({ action: 'poll', clientId });
+    const next = (await afterClear.json()) as { requestId: string };
+    expect(
+      (
+        await host.post({
+          action: 'result',
+          clientId,
+          requestId: next.requestId,
+          result: { status: 'empty' },
+        })
+      ).status,
+    ).toBe(204);
+    await expect(emptyRead).resolves.toEqual({ status: 'empty' });
+    await expect(
+      host.tool.execute({ include: 'whole_board' }, { signal: controller.signal }),
+    ).resolves.toEqual({
+      status: 'invalid_query',
+    });
   } finally {
-    await plugin.dispose();
-    await shell.dispose();
-    vi.unstubAllGlobals();
+    unsubscribe();
+    await host.close();
   }
 });
 
-it('shares changes from preview and standalone publishers without crossing boards or sessions', async () => {
-  const cwd = await mkdtemp(path.join(tmpdir(), 'ecad-selection-'));
-  const first = new SelectionClient(vi.fn());
-  const second = new SelectionClient(vi.fn());
-  const publisher = new SelectionClient(vi.fn());
-  const store = new SelectionStore(vi.fn());
-  const sessions = new Map(['s1', 's2'].map((id) => [id, { id, header: { cwd } }]));
-  let handle: ((request: Request) => Promise<Response>) | undefined;
-  const context = {
-    sessions,
-    connection: {
-      fetch: {
-        register(route: { fetch: (request: Request) => Promise<Response> }) {
-          handle = route.fetch;
-          return () => {
-            handle = undefined;
-          };
+it('rejects ambiguous viewer reads and reopens the remaining viewer after page close', async () => {
+  const host = await openBridge();
+  const first = 'window-1';
+  const second = 'window-2';
+  try {
+    expect(
+      (await host.post({ action: 'changed', clientId: first, summary: { sequence: 1, count: 0 } }))
+        .status,
+    ).toBe(204);
+    const outstanding = host.service.getCurrent();
+    expect(
+      (await host.post({ action: 'changed', clientId: second, summary: { sequence: 1, count: 0 } }))
+        .status,
+    ).toBe(204);
+    await expect(outstanding).resolves.toEqual({ status: 'unavailable' });
+    await expect(host.service.getCurrent()).resolves.toEqual({ status: 'unavailable' });
+
+    expect((await host.post({ action: 'close', clientId: second })).status).toBe(204);
+    expect(
+      (
+        await host.post({
+          action: 'changed',
+          clientId: second,
+          summary: { sequence: 2, count: 1 },
+        })
+      ).status,
+    ).toBe(409);
+    expect((await host.post({ action: 'poll', clientId: second })).status).toBe(204);
+    const selection = host.service.getCurrent();
+    const poll = await host.post({ action: 'poll', clientId: first });
+    const { requestId } = (await poll.json()) as { requestId: string };
+    expect(
+      (
+        await host.post({
+          action: 'result',
+          clientId: first,
+          requestId,
+          result: {
+            status: 'ok',
+            source: { kind: 'pcb', filePath: 'main.kicad_pcb' },
+            items: [object],
+          },
+        })
+      ).status,
+    ).toBe(204);
+    await expect(selection).resolves.toEqual({
+      status: 'path_unavailable',
+      source: { kind: 'pcb' },
+      items: [object],
+    });
+
+    const lifetime = new AbortController();
+    const cancelled = host.service.getCurrent({}, lifetime.signal);
+    lifetime.abort();
+    await expect(cancelled).resolves.toEqual({ status: 'unavailable' });
+  } finally {
+    await host.close();
+  }
+});
+
+it('bounds reads without a polling page and expires a disconnected view', async () => {
+  vi.useFakeTimers();
+  const bridge = new SelectionBridge(() => {});
+  const summaries: (SelectionSummary | undefined)[] = [];
+  try {
+    const unsubscribe = bridge.subscribeCurrent((summary) => summaries.push(summary));
+    const controller = new AbortController();
+    const poll = bridge.poll('window-1', controller.signal);
+    controller.abort();
+    await expect(poll).resolves.toBeUndefined();
+    expect(bridge.changed('window-1', { sequence: 1, count: 1 })).toBe(true);
+    expect(summaries.at(-1)?.count).toBe(1);
+
+    const read = bridge.getCurrent({});
+    await vi.advanceTimersByTimeAsync(4_000);
+    await expect(read).resolves.toEqual({ status: 'unavailable' });
+
+    await vi.advanceTimersByTimeAsync(26_000);
+    expect(summaries.at(-1)).toBeUndefined();
+    await expect(bridge.getCurrent({})).resolves.toEqual({ status: 'unavailable' });
+    unsubscribe();
+  } finally {
+    bridge.dispose();
+    vi.useRealTimers();
+  }
+});
+
+async function readFromPreview(
+  host: Awaited<ReturnType<typeof openBridge>>,
+  snapshot: SelectionSnapshot,
+  query: SelectionQuery,
+): Promise<unknown> {
+  const clientId = 'preview-window';
+  const { signal } = new AbortController();
+  expect(
+    (
+      await host.post({
+        action: 'changed',
+        clientId,
+        summary: { sequence: 1, count: snapshot.items.length },
+      })
+    ).status,
+  ).toBe(204);
+  const read = host.tool.execute(query, { signal });
+  const poll = await host.post({ action: 'poll', clientId });
+  const request: unknown = await poll.json();
+  if (!isRecord(request) || typeof request.requestId !== 'string') {
+    throw new Error('Expected a browser selection read');
+  }
+  const receivedQuery = parseSelectionQuery(request.query);
+  expect(receivedQuery).toEqual(query);
+  const result = readSelection(
+    {
+      getCurrent: () => snapshot,
+      subscribeCurrent: () => () => {},
+    },
+    receivedQuery ?? {},
+  );
+  expect(
+    (
+      await host.post({
+        action: 'result',
+        clientId,
+        requestId: request.requestId,
+        result,
+      })
+    ).status,
+  ).toBe(204);
+  return read;
+}
+
+it('reads only the requested PCB routing details over the selection bridge', async () => {
+  const host = await openBridge();
+  const source = { kind: 'pcb', filePath: path.resolve('routing.kicad_pcb') } as const;
+  const track = { kind: 'pcb-track', id: 'track-1' };
+  const arc = { kind: 'pcb-track', id: 'arc-1' };
+  const via = { kind: 'pcb-via', id: 'via-1' };
+  const footprint = { kind: 'pcb-footprint', id: 'footprint-1', reference: 'U1' };
+  const start = { x: 100, y: 25 };
+  const end = { x: 110, y: 25 };
+  const mid = { x: 105, y: 30 };
+  const snapshot = {
+    source,
+    items: [
+      { ...footprint, data: { pads: [{ number: '1', net: { name: 'GND' } }] } },
+      { ...track, netName: 'GND', data: { net: 3, layer: 'F.Cu', width: 0.25, start, end } },
+      { ...arc, netName: 'VCC', data: { net: 5, layer: 'F.Cu', width: 0.2, start, mid, end } },
+      {
+        ...via,
+        netName: 'GND',
+        data: {
+          net: 3,
+          layers: ['F.Cu', 'B.Cu'],
+          at: { position: end },
+          size: 0.6,
+          drill: 0.3,
         },
       },
-    },
-  } as unknown as HostContext;
-  const hostPublisher = createHostSelectionService(context, store);
-  registerHost(context, store);
-  let loseRemoveResponse = false;
-  let removeRequests = 0;
-  vi.stubGlobal('fetch', async (path: string, options: RequestInit) => {
-    if (!handle) {
-      throw new Error('Host route is missing');
-    }
-    const request = new Request(new URL(path, 'http://localhost'), options);
-    const command = (await request.clone().json()) as { action: string };
-    const response = await handle(request);
-    if (command.action === 'remove') {
-      removeRequests += 1;
-      if (loseRemoveResponse) {
-        throw new Error('Connection lost after sending removal');
-      }
-    }
-    return response;
-  });
+    ],
+  };
   try {
-    const board = path.join(cwd, 'pcb.kicad_pcb');
-    await writeFile(board, '(kicad_pcb)');
-    await writeFile(path.join(cwd, 'other.kicad_pcb'), '(kicad_pcb)');
-    const a = await first.registerPreview({ sessionId: 's1', resource: board });
-    const b = await second.registerPreview({ sessionId: 's1', resource: 'pcb.kicad_pcb' });
-    const otherBoard = await second.registerPreview({
-      sessionId: 's1',
-      resource: 'other.kicad_pcb',
+    await expect(readFromPreview(host, snapshot, {})).resolves.toEqual({
+      status: 'ok',
+      source,
+      items: [footprint, track, arc, via],
     });
-    const otherSession = await second.registerPreview({ sessionId: 's2', resource: board });
-    expect(a.scope).toEqual(b.scope);
-    await a.activate();
-    const firstChanges = vi.fn();
-    const changes = vi.fn();
-    a.subscribe(firstChanges);
-    b.subscribe(changes);
-    publisher.service.subscribeCurrent('s1', vi.fn());
-    const updated = await a.commit({ mode: 'replace', items: boardObjects });
-    await vi.waitFor(() => expect(changes).toHaveBeenLastCalledWith(updated), { timeout: 1800 });
-    expect(store.reader.getCurrent('s1')?.items).toEqual(boardObjects);
-    expect(first.reader.getCurrent('s1')?.items).toEqual(boardObjects);
-    await otherSession.activate();
-    expect(store.reader.getCurrent('s2')?.items).toEqual([]);
-    await otherBoard.activate();
-    expect(store.reader.getCurrent('s1')?.items).toEqual([]);
-    const footprintRef = { kind: footprint.kind, id: footprint.id };
-    const anotherFootprint = { ...footprint, id: 'fp-u2', reference: 'U2' };
-
-    await Promise.all([
-      publisher.service.remove(updated.scope, [footprintRef]),
-      a.commit({ mode: 'add', items: [anotherFootprint] }),
-    ]);
-    const remaining = [...boardObjects.slice(1), anotherFootprint];
-    const snapshot = expect.objectContaining({ scope: a.scope, items: remaining });
-    await vi.waitFor(
-      () => {
-        expect(firstChanges).toHaveBeenLastCalledWith(snapshot);
-        expect(changes).toHaveBeenLastCalledWith(snapshot);
-      },
-      { timeout: 1800 },
-    );
-    expect(store.reader.getCurrent('s1')?.scope).toEqual(otherBoard.scope);
-    expect(publisher.service.getCurrent('s1')?.scope).toEqual(otherBoard.scope);
-    expect(store.reader.getCurrent('s2')?.items).toEqual([]);
-
-    const revision = hostPublisher.getSnapshot(a.scope)?.selectionRevision;
-    const repeat = await publisher.service.remove(a.scope, [footprintRef]);
-    expect(repeat.selectionRevision).toBe(revision);
     await expect(
-      publisher.service.remove({ ...a.scope, boardId: 'missing' }, [footprintRef]),
-    ).rejects.toMatchObject({ status: 404 });
-
-    await b.activate();
-    a.close();
-    expect(store.reader.getCurrent('s1')?.items).toEqual(remaining);
-    const trackRef = { kind: 'pcb-track' as const, id: footprint.id };
-    const requestsBeforeFailure = removeRequests;
-    loseRemoveResponse = true;
-    await expect(publisher.service.remove(b.scope, [trackRef])).rejects.toThrow(
-      'Connection lost after sending removal',
-    );
-    expect(removeRequests).toBe(requestsBeforeFailure + 1);
-    expect(publisher.service.getCurrent('s1')?.items).toEqual(remaining.slice(1));
-    loseRemoveResponse = false;
-
-    await expect(hostPublisher.remove(b.scope, [anotherFootprint])).resolves.toMatchObject({
-      items: boardObjects.slice(2),
+      readFromPreview(host, snapshot, { include: 'tracks', net: 'GND' }),
+    ).resolves.toEqual({
+      status: 'ok',
+      source,
+      items: [
+        {
+          ...track,
+          trackDetails: { net: 'GND', netCode: 3, layer: 'F.Cu', width: 0.25, start, end },
+        },
+      ],
     });
-    await vi.waitFor(
-      () =>
-        expect(changes).toHaveBeenLastCalledWith(
-          expect.objectContaining({ items: boardObjects.slice(2) }),
-        ),
-      { timeout: 1800 },
-    );
-
-    sessions.delete('s1');
-    store.release('s1');
-    await expect(b.commit({ mode: 'add', items: [footprint] })).rejects.toThrow();
-    await expect(hostPublisher.remove(b.scope, [footprintRef])).rejects.toMatchObject({
-      status: 404,
+    await expect(
+      readFromPreview(host, snapshot, { include: 'tracks', offset: 1, limit: 1 }),
+    ).resolves.toEqual({
+      status: 'ok',
+      source,
+      items: [
+        {
+          ...arc,
+          trackDetails: { net: 'VCC', netCode: 5, layer: 'F.Cu', width: 0.2, start, mid, end },
+        },
+      ],
     });
-    expect(store.reader.getSnapshot(a.scope)).toBeUndefined();
+    await expect(readFromPreview(host, snapshot, { include: 'vias', net: 'GND' })).resolves.toEqual(
+      {
+        status: 'ok',
+        source,
+        items: [
+          {
+            ...via,
+            viaDetails: {
+              net: 'GND',
+              netCode: 3,
+              type: 'through-hole',
+              layers: ['F.Cu', 'B.Cu'],
+              position: end,
+              diameter: 0.6,
+              drill: 0.3,
+            },
+          },
+        ],
+      },
+    );
+    await expect(readFromPreview(host, snapshot, { include: 'vias', net: 'VCC' })).resolves.toEqual(
+      {
+        status: 'ok',
+        source,
+        items: [],
+      },
+    );
   } finally {
-    first.dispose();
-    second.dispose();
-    publisher.dispose();
-    vi.unstubAllGlobals();
-    await rm(cwd, { recursive: true });
+    await host.close();
   }
 });
 
-it('passes a fixed selection file to the draft and releases a rejected attachment', async () => {
-  const snapshot: SelectionSnapshot = {
-    scope: { sessionId: 's1', boardId: 'board' },
-    selectionRevision: 1,
-    items: [footprint],
+it('reads only the requested schematic fields over the selection bridge', async () => {
+  const host = await openBridge();
+  const source = {
+    kind: 'schematic',
+    filePath: path.resolve('boards', 'ampli_ht.kicad_sch'),
+    sheetPath: '/root/vertical',
+  } as const;
+  const symbol = { kind: 'schematic-symbol', id: 'native-symbol-id', reference: 'U1' };
+  const symbolDetails = {
+    value: 'TL072',
+    libraryId: 'Amplifier_Operational:TL072',
+    footprint: 'Package_DIP:DIP-8',
   };
-  const createDrafts = vi.fn<(sessionId: string, files: readonly File[]) => { id: string }[]>(
-    () => [{ id: 'attachment' }],
-  );
-  const insertText = vi.fn(() => true);
-  const removeAttachment = vi.fn(() => true);
-  const releaseDraftAttachment = vi.fn();
-  const services = {
-    sessions: { scope: () => ({}) },
-    conversation: {
-      createDrafts,
-      releaseDraftAttachment,
-      input: {
-        for: () => ({
-          addAttachments: () => true,
-          removeAttachment,
-          insertText,
-          state: {
-            getSnapshot: () => ({
-              draft: 'Existing @board',
-              draftRev: 2,
-              occurrences: [{ length: 6 }],
-            }),
-          },
+  const pins = [
+    { number: '1', name: 'OUT', electricalType: 'output' },
+    { number: '2', name: 'IN-', electricalType: 'input' },
+  ];
+  const snapshot = {
+    source,
+    items: [
+      { ...symbol, data: { ...symbolDetails, pins } },
+      { kind: 'schematic-symbol', id: 'other-id', reference: 'U2' },
+    ],
+  };
+  try {
+    await expect(readFromPreview(host, snapshot, { references: ['U1'] })).resolves.toEqual({
+      status: 'ok',
+      source,
+      items: [symbol],
+    });
+    await expect(
+      readFromPreview(host, snapshot, {
+        include: 'symbol-details',
+        references: ['U1'],
+      }),
+    ).resolves.toEqual({
+      status: 'ok',
+      source,
+      items: [{ ...symbol, symbolDetails }],
+    });
+    await expect(
+      readFromPreview(host, snapshot, {
+        include: 'pins',
+        references: ['U1'],
+        pinLimit: 1,
+      }),
+    ).resolves.toEqual({
+      status: 'ok',
+      source,
+      items: [{ ...symbol, pins: [pins[0]], nextPinOffset: 1 }],
+    });
+    await expect(
+      readFromPreview(host, snapshot, {
+        include: 'pins',
+        references: ['U1'],
+        pinOffset: 1,
+        pinLimit: 1,
+      }),
+    ).resolves.toEqual({
+      status: 'ok',
+      source,
+      items: [{ ...symbol, pins: [pins[1]] }],
+    });
+  } finally {
+    await host.close();
+  }
+});
+
+it('pages large Unicode schematic pin results through the real HTTP size limit', async () => {
+  const host = await openBridge();
+  const pins = Array.from({ length: 100 }, (_, index) => ({
+    number: String(index + 1),
+    name: '测试'.repeat(150),
+  }));
+  const snapshot = {
+    source: { kind: 'schematic', filePath: path.resolve('large.kicad_sch') } as const,
+    items: Array.from({ length: 20 }, (_, index) => ({
+      kind: 'schematic-symbol',
+      id: 'symbol-' + String(index + 1),
+      reference: 'U' + String(index + 1),
+      data: { pins },
+    })),
+  };
+  try {
+    const result = await readFromPreview(host, snapshot, { include: 'pins', pinLimit: 100 });
+    expect(result).toMatchObject({
+      status: 'ok',
+      nextOffset: expect.any(Number),
+      items: expect.arrayContaining([
+        expect.objectContaining({
+          reference: 'U1',
+          nextPinOffset: expect.any(Number),
         }),
-      },
-    },
-  };
-  await appendSelectionDraft(services, 's1', 'Check U1', snapshot);
-  const file = createDrafts.mock.calls[0]?.[1][0];
-  expect(JSON.parse((await file?.text()) ?? '')).toEqual(snapshot);
-  expect(insertText).toHaveBeenCalledWith('\n\nCheck U1', { start: 10, end: 10, draftRev: 2 });
-  expect(releaseDraftAttachment).not.toHaveBeenCalled();
-  insertText.mockReturnValue(false);
-  await expect(appendSelectionDraft(services, 's1', 'Check U1', snapshot)).rejects.toThrow();
-  expect(removeAttachment).toHaveBeenCalledWith('attachment');
-  expect(releaseDraftAttachment).toHaveBeenCalledWith('attachment');
+      ]),
+    });
+    if (!isRecord(result) || typeof result.nextOffset !== 'number') {
+      throw new Error('Expected another page of schematic symbols');
+    }
+    expect(result.nextOffset).toBeGreaterThan(0);
+    expect(result.nextOffset).toBeLessThan(snapshot.items.length);
+    await expect(
+      readFromPreview(host, snapshot, {
+        include: 'pins',
+        limit: 1,
+        offset: result.nextOffset,
+      }),
+    ).resolves.toMatchObject({
+      status: 'ok',
+      items: [expect.objectContaining({ id: snapshot.items[result.nextOffset]?.id })],
+    });
+  } finally {
+    await host.close();
+  }
+});
+
+it('preserves the active schematic sheet instance and native symbol UUID in a tool read', async () => {
+  const host = await openBridge();
+  const clientId = 'preview-window';
+  const { signal } = new AbortController();
+  const filePath = path.resolve('boards', 'ampli_ht.kicad_sch');
+  try {
+    expect(
+      (await host.post({ action: 'changed', clientId, summary: { sequence: 1, count: 1 } })).status,
+    ).toBe(204);
+    for (const instance of ['vertical', 'horizontal']) {
+      const read = host.tool.execute({}, { signal });
+      const poll = await host.post({ action: 'poll', clientId });
+      const { requestId } = (await poll.json()) as { requestId: string };
+      const result = {
+        status: 'ok',
+        source: { kind: 'schematic', filePath, sheetPath: '/root/' + instance },
+        items: [{ kind: 'schematic-symbol', id: 'native-symbol-id' }],
+      };
+      expect((await host.post({ action: 'result', clientId, requestId, result })).status).toBe(204);
+      await expect(read).resolves.toEqual(result);
+    }
+  } finally {
+    await host.close();
+  }
 });

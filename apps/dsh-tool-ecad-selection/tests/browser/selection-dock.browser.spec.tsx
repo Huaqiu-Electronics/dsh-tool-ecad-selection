@@ -1,26 +1,147 @@
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
-import { page, userEvent } from 'vitest/browser';
+import { page } from 'vitest/browser';
 
 import { SelectionDock } from '../../src/client/dock.tsx';
+import { readSelection } from '../../src/client/read-preview-selection.ts';
+import { ViewerSelectionManager } from '../../src/client/viewer-manager.ts';
 import type {
-  PreviewSelectionReader,
-  PreviewSelectionService,
-  SelectionSnapshot,
+  PcbSelectionKind,
+  SelectedItem,
+  ViewerSelectionRegistration,
 } from '../../src/selection.ts';
+import { viewerSelectionEvent } from '../../src/selection.ts';
 
 let cleanup: (() => void) | undefined;
-
 afterEach(() => {
   cleanup?.();
   cleanup = undefined;
 });
 
-test('shows PCB fields and a pad table when a selected component is expanded', async () => {
-  await page.viewport(360, 640);
-  const snapshot: SelectionSnapshot = {
-    scope: { sessionId: 'test', boardId: 'board' },
-    selectionRevision: 1,
+function mountViewer(parent: HTMLElement, filePath: string, kind: 'pcb' | 'schematic' = 'pcb') {
+  const tab = document.createElement('div');
+  tab.setAttribute('data-dockkit-host', '');
+  const content = document.createElement('section');
+  content.setAttribute('data-dockkit-content', '');
+  const canvas = document.createElement('canvas');
+  content.append(canvas);
+  tab.append(content);
+  parent.append(tab);
+  const lifetime = new AbortController();
+  const applySelection = vi.fn();
+  let clickKinds: readonly PcbSelectionKind[] = ['pcb-footprint'];
+  let boxKinds: readonly PcbSelectionKind[] = ['pcb-footprint'];
+  let handlers: Parameters<ViewerSelectionRegistration['connect']>[0] | undefined;
+  const detail: ViewerSelectionRegistration = {
+    instanceId: {},
+    source: { kind, filePath },
+    canvas,
+    signal: lifetime.signal,
+    connect(next) {
+      handlers = next;
+      next.onMount({
+        applySelection,
+        setClickSelectionKinds(kinds) {
+          clickKinds = kinds;
+        },
+        setBoxSelectionKinds(kinds) {
+          boxKinds = kinds;
+        },
+      });
+    },
+  };
+  document.dispatchEvent(new CustomEvent(viewerSelectionEvent, { detail }));
+  if (handlers === undefined) {
+    throw new Error('Viewer did not register');
+  }
+  return {
+    applySelection,
+    dispose: () => lifetime.abort(),
+    handlers,
+    select(gesture: 'click' | 'box', candidates: readonly SelectedItem[]) {
+      const kinds = new Set<string>(gesture === 'click' ? clickKinds : boxKinds);
+      handlers?.onCommit({
+        items: candidates.filter((item) => kinds.has(item.kind)),
+        mode: 'replace',
+      });
+    },
+    tab,
+  };
+}
+
+test('clears selection on editor tab hide and preserves it on conversation hide', async () => {
+  const manager = new ViewerSelectionManager(document);
+  const firstWrapper = document.body.appendChild(document.createElement('div'));
+  const secondWrapper = document.body.appendChild(document.createElement('div'));
+  const a = mountViewer(firstWrapper, 'C:/boards/a.kicad_pcb');
+  const b = mountViewer(secondWrapper, 'C:/boards/b.kicad_pcb');
+  cleanup = () => {
+    manager.dispose();
+    firstWrapper.remove();
+    secondWrapper.remove();
+  };
+
+  const items = [{ kind: 'pcb-footprint', id: 'a-u1', reference: 'U1' }];
+  a.handlers.onCommit({ mode: 'replace', items });
+  firstWrapper.hidden = true;
+  await Promise.resolve();
+  expect(manager.getCurrent()?.items).toEqual(items);
+  firstWrapper.hidden = false;
+
+  a.tab.hidden = true;
+  await vi.waitFor(() => {
+    expect(manager.getCurrent()).toBeUndefined();
+  });
+  expect(a.applySelection).toHaveBeenLastCalledWith([]);
+  a.tab.hidden = false;
+  await Promise.resolve();
+  a.handlers.onCommit({ mode: 'replace', items });
+
+  b.handlers.onDragStart();
+  expect(manager.getCurrent()).toBeUndefined();
+  b.handlers.onCommit({
+    mode: 'replace',
+    items: [{ kind: 'pcb-footprint', id: 'b-u1', reference: 'U1' }],
+  });
+  expect(readSelection(manager, {})).toMatchObject({
+    source: { filePath: 'C:/boards/b.kicad_pcb' },
+    items: [{ id: 'b-u1' }],
+  });
+  b.dispose();
+  expect(readSelection(manager, {})).toEqual({ status: 'empty' });
+});
+
+test('aligns the card, keeps details open, and projects only requested pad data', async () => {
+  const manager = new ViewerSelectionManager(document);
+  const container = document.body.appendChild(document.createElement('div'));
+  const card = container.appendChild(document.createElement('div'));
+  card.style.marginBlockStart = '240px';
+  card.style.setProperty('--dsh-composer-side-clearance', '16px');
+  card.style.setProperty('--dsh-composer-card-max-width', '712px');
+  const viewer = mountViewer(container, 'C:/boards/board.kicad_pcb');
+  const root = createRoot(card);
+  cleanup = () => {
+    root.unmount();
+    manager.dispose();
+    container.remove();
+  };
+  root.render(
+    <>
+      <SelectionDock reader={manager} remove={manager.remove} />
+      <div style={{ paddingInline: 'var(--dsh-composer-side-clearance)' }}>
+        <div
+          data-testid="composer-card"
+          style={{
+            maxWidth: 'var(--dsh-composer-card-max-width)',
+            marginInline: 'auto',
+            minHeight: 24,
+          }}
+        />
+      </div>
+    </>,
+  );
+  viewer.handlers.onCommit({
+    mode: 'replace',
     items: [
       {
         kind: 'pcb-footprint',
@@ -29,166 +150,171 @@ test('shows PCB fields and a pad table when a selected component is expanded', a
         value: '10k',
         data: {
           library_link: 'Resistor_SMD:R_0603_1608Metric',
-          layer: 'B.Cu',
-          at: { position: { x: 0, y: 21.75 }, rotation: 0 },
-          properties_kicad_8: [
-            { name: 'Reference', value: 'R1' },
-            { name: 'Manufacturer_Part_Number', value: 'RC0603FR-0710KL' },
-            { name: 'MPN', value: 'Catalog-10K' },
-          ],
+          layer: 'F.Cu',
           pads: [
             { number: '1', net: { name: 'GND' }, size: { x: 0.9, y: 0.95 } },
-            { number: '2', size: { x: 0.9, y: 0.95 } },
+            { number: '2', net: 'VCC' },
           ],
         },
       },
-      {
-        kind: 'pcb-via',
-        id: 'via-1',
-        data: { layers: ['F.Cu', 'B.Cu'], size: 0.6, drill: 0.3 },
-      },
+      { kind: 'pcb-footprint', id: 'r2', reference: 'R2' },
     ],
-  };
-  const reader: PreviewSelectionReader = {
-    getCurrent: () => snapshot,
-    getSnapshot: () => snapshot,
-    subscribeCurrent: (_sessionId, listener) => {
-      listener(snapshot);
-      return () => {};
-    },
-  };
-  const container = document.createElement('div');
-  container.style.marginBlockStart = '50vh';
-  const outside = document.createElement('button');
-  outside.textContent = 'Conversation input';
-  document.body.append(outside);
-  document.body.append(container);
-  const root = createRoot(container);
-  cleanup = () => {
-    root.unmount();
-    container.remove();
-    outside.remove();
-  };
-  root.render(<SelectionDock reader={reader} sessionId="test" />);
-
-  const trigger = page.getByRole('button', { name: /2 PCB objects selected/ });
-  const outsideButton = page.getByRole('button', { name: 'Conversation input' });
-  await trigger.hover();
-  await expect.element(trigger).toHaveAttribute('aria-expanded', 'true');
-  await outsideButton.hover();
-  await expect.element(trigger).toHaveAttribute('aria-expanded', 'false');
-
+  });
+  const trigger = page.getByRole('button', { name: /2 PCB footprints selected/ });
+  await expect.element(trigger).toBeVisible();
+  const composer = page.getByTestId('composer-card').element();
+  for (const width of [960, 360]) {
+    await page.viewport(width, 640);
+    expect(trigger.element().getBoundingClientRect().left).toBeCloseTo(
+      composer.getBoundingClientRect().left,
+    );
+  }
   await trigger.click();
-  const component = page.getByText('R1', { exact: true });
-  await component.click();
-  await expect.element(page.getByText('B.Cu', { exact: true })).toBeVisible();
-  await expect.element(page.getByText('X 0 mm / Y 21.75 mm')).toBeVisible();
-  await expect.element(page.getByText('0°', { exact: true })).toBeVisible();
-  await expect.element(page.getByText('Manufacturer_Part_Number', { exact: true })).toBeVisible();
-  await expect.element(page.getByText('RC0603FR-0710KL')).toBeVisible();
-  await expect.element(page.getByText('MPN', { exact: true })).toBeVisible();
-  await expect.element(page.getByText('Catalog-10K')).toBeVisible();
-  const table = page.getByRole('table', { name: 'Pads (2)' });
-  await expect.element(table.getByText('GND')).toBeVisible();
-  await expect.element(table.getByText('Unassigned')).toBeVisible();
-  await page.getByText('Via', { exact: true }).click();
-  await expect.element(page.getByText('F.Cu, B.Cu', { exact: true })).toBeVisible();
-  await expect.element(page.getByText('0.3 mm', { exact: true })).toBeVisible();
-  await expect.element(page.getByText('library_link')).not.toBeInTheDocument();
-  const panel = document.querySelector('[aria-label="PCB selection details"]');
-  expect(panel?.getBoundingClientRect().right).toBeLessThanOrEqual(window.innerWidth);
-  expect(panel?.getBoundingClientRect().top).toBeGreaterThanOrEqual(0);
-
-  await outsideButton.click();
-  await expect.element(trigger).toHaveAttribute('aria-expanded', 'true');
-  await expect.element(table).toBeVisible();
-  await trigger.click();
-  await expect.element(trigger).toHaveAttribute('aria-expanded', 'false');
-
-  await outsideButton.hover();
-  await trigger.hover();
-  await component.click();
-  await outsideButton.click();
-  await expect.element(table).toBeVisible();
-  await component.click();
-  await userEvent.keyboard('{Escape}');
-  await expect.element(trigger).toHaveAttribute('aria-expanded', 'false');
-  await expect.element(trigger).toHaveFocus();
+  const panel = page.getByRole('region', { name: 'PCB selection details' });
+  await expect.element(panel).toHaveTextContent('board.kicad_pcb');
+  await expect.element(panel).toHaveTextContent('R2');
+  await panel.getByText('封装详情', { exact: true }).click();
+  await expect.element(panel.getByText('10k', { exact: true })).toBeVisible();
+  await expect.element(panel.getByText('Resistor_SMD:R_0603_1608Metric')).toBeVisible();
+  await expect.element(panel.getByText('F.Cu', { exact: true })).toBeVisible();
+  const pads = panel.getByRole('table', { name: 'Pads (2)' });
+  await expect.element(pads.getByRole('cell', { name: 'GND' })).toBeVisible();
+  await expect.element(pads.getByRole('cell', { name: '0.9 × 0.95 mm' })).toBeVisible();
+  expect(readSelection(manager, { include: 'pads', references: ['R1'], net: 'GND' })).toEqual({
+    status: 'ok',
+    source: { kind: 'pcb', filePath: 'C:/boards/board.kicad_pcb' },
+    items: [
+      { id: 'r1', kind: 'pcb-footprint', reference: 'R1', pads: [{ number: '1', net: 'GND' }] },
+    ],
+  });
+  await panel.getByRole('button', { name: 'Remove R2 from selection' }).click();
+  await expect.element(panel).toBeVisible();
+  expect(manager.getCurrent()?.items.map((item) => item.id)).toEqual(['r1']);
 });
 
-test('removes one selected object after confirmation and restores keyboard focus', async () => {
-  await page.viewport(360, 640);
-  let snapshot: SelectionSnapshot = {
-    scope: { sessionId: 'test', boardId: 'board' },
-    selectionRevision: 1,
-    items: [
-      { kind: 'pcb-footprint', id: 'r1', reference: 'R1', value: '10k', data: {} },
-      { kind: 'pcb-via', id: 'via1', data: {} },
-    ],
-  };
-  const listeners = new Set<(next: SelectionSnapshot) => void>();
-  const reader: PreviewSelectionReader = {
-    getCurrent: () => snapshot,
-    getSnapshot: () => snapshot,
-    subscribeCurrent: (_sessionId, listener) => {
-      listeners.add(listener);
-      listener(snapshot);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
-  };
-  const remove = vi.fn<PreviewSelectionService['remove']>(async (scope, refs) => {
-    snapshot = {
-      scope,
-      selectionRevision: snapshot.selectionRevision + 1,
-      items: snapshot.items.filter(
-        (item) => !refs.some((ref) => ref.kind === item.kind && ref.id === item.id),
-      ),
-    };
-    for (const listener of listeners) {
-      listener(snapshot);
-    }
-    return snapshot;
-  });
-  remove.mockRejectedValueOnce(new Error('Offline'));
-
-  const container = document.createElement('div');
-  container.style.marginBlockStart = '50vh';
-  const composer = document.createElement('textarea');
-  composer.setAttribute('aria-label', 'Conversation input');
-  composer.value = 'Keep this draft';
-  document.body.append(container, composer);
-  const root = createRoot(container);
+test('shows schematic properties and opens the selected symbol pin list', async () => {
+  const manager = new ViewerSelectionManager(document);
+  const container = document.body.appendChild(document.createElement('div'));
+  const card = container.appendChild(document.createElement('div'));
+  card.style.marginBlockStart = '420px';
+  const viewer = mountViewer(container, 'C:/boards/board.kicad_sch', 'schematic');
+  const root = createRoot(card);
   cleanup = () => {
     root.unmount();
+    manager.dispose();
     container.remove();
-    composer.remove();
   };
-  root.render(
-    <SelectionDock
-      focusComposer={() => composer.focus()}
-      reader={reader}
-      remove={remove}
-      sessionId="test"
-    />,
-  );
+  root.render(<SelectionDock reader={manager} />);
+  viewer.handlers.onCommit({
+    mode: 'replace',
+    items: [
+      {
+        kind: 'schematic-symbol',
+        id: 'u1',
+        reference: 'U1',
+        data: {
+          value: 'LM358',
+          libraryId: 'Amplifier_Operational:LM358',
+          footprint: 'Package_SO:SOIC-8_3.9x4.9mm_P1.27mm',
+          pins: [{ number: '1', name: '~', electricalType: 'output' }],
+        },
+      },
+    ],
+  });
 
-  await page.getByRole('button', { name: /2 PCB objects selected/ }).click();
-  const removeFootprint = page.getByRole('button', { name: 'Remove R1 from selection' });
-  const removeVia = page.getByRole('button', { name: 'Remove Via from selection' });
-  await removeFootprint.click();
+  await page.getByRole('button', { name: /1 Schematic symbol selected/ }).click();
+  const panel = page.getByRole('region', { name: 'Schematic selection details' });
+  await expect.element(panel.getByText('LM358', { exact: true })).toBeVisible();
+  await expect.element(panel.getByText('Amplifier_Operational:LM358')).toBeVisible();
+  await expect.element(panel.getByText('Package_SO:SOIC-8_3.9x4.9mm_P1.27mm')).toBeVisible();
+  await expect.element(panel.getByRole('cell', { name: 'output' })).toBeVisible();
+  await expect.element(panel.getByRole('cell', { name: '1', exact: true })).toBeVisible();
+});
+
+test('filters PCB clicks and boxes by type and removes disabled items from the selection', async () => {
+  const manager = new ViewerSelectionManager(document);
+  const container = document.body.appendChild(document.createElement('div'));
+  container.style.cssText = 'position:relative;min-height:550px';
+  const card = container.appendChild(document.createElement('div'));
+  card.style.marginBlockStart = '420px';
+  const viewer = mountViewer(container, 'C:/boards/board.kicad_pcb');
+  const root = createRoot(card);
+  cleanup = () => {
+    root.unmount();
+    manager.dispose();
+    container.remove();
+  };
+  root.render(<SelectionDock reader={manager} />);
+  const candidates = [
+    { kind: 'pcb-footprint', id: 'r1', reference: 'R1' },
+    {
+      kind: 'pcb-track',
+      id: 'track1',
+      netName: 'GND',
+      data: { layer: 'F.Cu', width: 0.25, start: { x: 1, y: 2 }, end: { x: 3, y: 4 } },
+    },
+    {
+      kind: 'pcb-via',
+      id: 'via1',
+      netName: 'GND',
+      data: { at: { position: { x: 3, y: 4 } }, drill: 0.4, size: 0.8, layers: ['F.Cu', 'B.Cu'] },
+    },
+  ];
+
+  viewer.select('box', candidates);
   await expect
-    .element(page.getByRole('status'))
-    .toHaveTextContent('Could not remove R1. Try again.');
-  await expect.element(removeFootprint).toHaveFocus();
-  await userEvent.keyboard('{Enter}');
-  await expect.element(removeFootprint).not.toBeInTheDocument();
-  expect(remove).toHaveBeenLastCalledWith(snapshot.scope, [{ kind: 'pcb-footprint', id: 'r1' }]);
-  await expect.element(removeVia).toHaveFocus();
+    .element(page.getByRole('button', { name: /1 PCB footprint selected/ }))
+    .toBeVisible();
+  await page.getByText('选择过滤器', { exact: true }).click();
+  await page.getByRole('checkbox', { name: '走线', exact: true }).click();
+  await page.getByRole('checkbox', { name: '封装', exact: true }).click();
+  expect(manager.getCurrent()).toBeUndefined();
+  viewer.select('click', candidates);
+  expect(manager.getCurrent()?.items.map((item) => item.id)).toEqual(['track1']);
+  await page.getByRole('checkbox', { name: '过孔', exact: true }).click();
+  viewer.select('box', candidates);
+  expect(manager.getCurrent()?.items.map((item) => item.id)).toEqual(['track1', 'via1']);
+  await page.getByRole('checkbox', { name: '走线', exact: true }).click();
+  expect(manager.getCurrent()?.items.map((item) => item.id)).toEqual(['via1']);
+  viewer.select('click', candidates);
+  expect(manager.getCurrent()?.items.map((item) => item.id)).toEqual(['via1']);
+  await page.getByRole('button', { name: /1 PCB object selected.*过孔/ }).click();
+  const details = page.getByRole('region', { name: 'PCB selection details' });
+  await expect.element(details.getByText('通孔', { exact: true })).toBeVisible();
+  await expect.element(details.getByText('孔径', { exact: true })).toBeVisible();
+  await expect.element(details.getByText('0.4 mm', { exact: true })).toBeVisible();
 
-  await userEvent.keyboard('{Enter}');
-  await expect.element(removeVia).not.toBeInTheDocument();
-  await expect.element(page.getByRole('textbox', { name: 'Conversation input' })).toHaveFocus();
-  expect(composer.value).toBe('Keep this draft');
+  viewer.dispose();
+  await expect.element(page.getByText('选择过滤器', { exact: true })).not.toBeInTheDocument();
+});
+
+test('does not attach a PCB filter when the viewer finishes mounting after plugin disposal', async () => {
+  const manager = new ViewerSelectionManager(document);
+  const container = document.body.appendChild(document.createElement('div'));
+  const canvas = container.appendChild(document.createElement('canvas'));
+  const lifetime = new AbortController();
+  cleanup = () => {
+    lifetime.abort();
+    container.remove();
+  };
+  const registration: ViewerSelectionRegistration = {
+    canvas,
+    connect({ onMount }) {
+      queueMicrotask(() => {
+        onMount({
+          applySelection: vi.fn(),
+          setBoxSelectionKinds: vi.fn(),
+          setClickSelectionKinds: vi.fn(),
+        });
+      });
+    },
+    instanceId: {},
+    signal: lifetime.signal,
+    source: { kind: 'pcb', filePath: 'C:/boards/slow.kicad_pcb' },
+  };
+  document.dispatchEvent(new CustomEvent(viewerSelectionEvent, { detail: registration }));
+  manager.dispose();
+  await Promise.resolve();
+
+  await expect.element(page.getByText('选择过滤器', { exact: true })).not.toBeInTheDocument();
 });

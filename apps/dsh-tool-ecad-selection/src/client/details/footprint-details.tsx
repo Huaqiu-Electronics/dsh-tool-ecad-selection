@@ -1,8 +1,7 @@
 import type { CSSProperties, ReactElement } from 'react';
 import { useState } from 'react';
 
-import type { PcbFootprintItem } from '../selection.ts';
-import { isRecord } from '../selection.ts';
+import { isRecord } from '../../selection.ts';
 
 const divider = '1px solid var(--dsw-alias-border-l2, GrayText)';
 const secondary = 'var(--dsw-alias-label-secondary, inherit)';
@@ -33,30 +32,42 @@ function dimension(size: unknown): string | undefined {
   }
 }
 
-export function FootprintDetails({ item }: { item: PcbFootprintItem }): ReactElement {
+export function FootprintDetails({
+  data,
+  value,
+}: {
+  data: unknown;
+  value: string | undefined;
+}): ReactElement | null {
   const [expanded, setExpanded] = useState(false);
+  if (!isRecord(data)) {
+    return null;
+  }
+
   return (
     <details
-      style={{ borderBlockEnd: divider }}
+      style={{ borderBlockEnd: divider, marginBlock: '4px 12px' }}
       onToggle={(event) => setExpanded(event.currentTarget.open)}
     >
-      <summary style={{ padding: '8px 0', cursor: 'pointer', overflowWrap: 'anywhere' }}>
-        <strong>{nonBlank(item.reference) ?? 'No reference'}</strong>
-        {nonBlank(item.value) ? (
-          <span style={{ marginInlineStart: 8, color: secondary }}>{item.value}</span>
-        ) : null}
-      </summary>
-      {expanded ? <FootprintData data={item.data} /> : null}
+      <summary style={{ cursor: 'pointer' }}>封装详情</summary>
+      {expanded ? <FootprintData data={data} value={value} /> : null}
     </details>
   );
 }
 
-function FootprintData({ data }: { data: PcbFootprintItem['data'] }): ReactElement {
+function FootprintData({
+  data,
+  value,
+}: {
+  data: Record<string, unknown>;
+  value: string | undefined;
+}): ReactElement {
   const { at, layer, pads, properties, properties_kicad_8: modernProperties, models } = data;
   const position = isRecord(at) && isRecord(at.position) ? at.position : undefined;
   const x = measure(position?.x, ' mm');
   const y = measure(position?.y, ' mm');
   const fields: [string, string | undefined][] = [
+    ['Value', nonBlank(value)],
     ['Footprint', nonBlank(data.library_link)],
     ['Layer', nonBlank(layer)],
     ['Position', x && y ? `X ${x} / Y ${y}` : undefined],
@@ -153,7 +164,7 @@ function FootprintData({ data }: { data: PcbFootprintItem['data'] }): ReactEleme
             {padRows.map((pad) => {
               const number = nonBlank(pad.number);
               const pin = nonBlank(pad.pinfunction);
-              const net = isRecord(pad.net) ? nonBlank(pad.net.name) : undefined;
+              const net = isRecord(pad.net) ? nonBlank(pad.net.name) : nonBlank(pad.net);
               const size = dimension(pad.size);
               const identity =
                 nonBlank(pad.uuid) ?? nonBlank(pad.tstamp) ?? [number, pin, net, size].join('|');
