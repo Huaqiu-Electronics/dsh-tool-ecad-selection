@@ -1,30 +1,34 @@
+import type { SelectionQuery } from '../protocol.ts';
+import type { PcbViaData, RoutingPoint } from '../renderer/selection-types.ts';
+import type { RoutingSelectedItem } from '../selection.ts';
 import { isRecord } from '../selection.ts';
-
-type Position = Readonly<{ x: number; y: number }>;
 
 type NetDetails = Readonly<{ net?: string; netCode?: number }>;
 
-export type PcbTrackDetails = NetDetails &
-  Readonly<{
-    layer?: string;
-    width?: number;
-    start?: Position;
-    mid?: Position;
-    end?: Position;
-  }>;
+type TrackGeometry = Readonly<{
+  layer?: string;
+  width?: number;
+  start?: RoutingPoint;
+  mid?: RoutingPoint;
+  end?: RoutingPoint;
+}>;
+
+type ViaType = Exclude<PcbViaData['type'], undefined>;
+
+export type PcbTrackDetails = NetDetails & TrackGeometry;
 
 export type PcbViaDetails = NetDetails &
   Readonly<{
-    type?: 'through-hole' | 'blind' | 'micro';
+    type?: ViaType;
     layers?: readonly string[];
-    position?: Position;
+    position?: RoutingPoint;
     diameter?: number;
     drill?: number;
   }>;
 
 export type PcbRoutingDetails =
-  | Readonly<{ kind: 'pcb-track'; trackDetails: PcbTrackDetails }>
-  | Readonly<{ kind: 'pcb-via'; viaDetails: PcbViaDetails }>;
+  | Readonly<{ kind: 'pcb-track'; data: PcbTrackDetails }>
+  | Readonly<{ kind: 'pcb-via'; data: PcbViaDetails }>;
 
 function label(value: unknown, maxLength: number): value is string {
   return (
@@ -47,22 +51,21 @@ function netCode(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
 
-function position(value: unknown): value is Position {
+function position(value: unknown): value is RoutingPoint {
   return isRecord(value) && coordinate(value.x) && coordinate(value.y);
 }
 
-function wirePosition(value: unknown): value is Position {
+function wirePosition(value: unknown): value is RoutingPoint {
   return position(value) && Object.keys(value).every((key) => key === 'x' || key === 'y');
 }
 
-function copyPosition(value: unknown): Position | undefined {
-  if (!position(value)) {
-    return undefined;
+function readPosition(value: RoutingPoint | undefined): RoutingPoint | undefined {
+  if (value !== undefined && coordinate(value.x) && coordinate(value.y)) {
+    return { x: value.x, y: value.y };
   }
-  return { x: value.x, y: value.y };
 }
 
-function viaType(value: unknown): value is NonNullable<PcbViaDetails['type']> {
+function viaType(value: unknown): value is ViaType {
   return value === 'through-hole' || value === 'blind' || value === 'micro';
 }
 
@@ -72,7 +75,9 @@ function layerNames(value: unknown): value is readonly string[] {
   );
 }
 
-export function requestedPcbRoutingKind(include: unknown): PcbRoutingDetails['kind'] | undefined {
+export function requestedPcbRoutingKind(
+  include: SelectionQuery['include'],
+): PcbRoutingDetails['kind'] | undefined {
   if (include === 'tracks') {
     return 'pcb-track';
   }
@@ -82,50 +87,44 @@ export function requestedPcbRoutingKind(include: unknown): PcbRoutingDetails['ki
   return undefined;
 }
 
-export function readPcbRoutingDetails(
-  kind: string,
-  data: unknown,
-  netName: unknown,
-): PcbRoutingDetails | undefined {
-  if ((kind !== 'pcb-track' && kind !== 'pcb-via') || !isRecord(data)) {
-    return undefined;
-  }
-
-  const sourceNet = data.net;
-  const name = label(netName, 1024) ? netName : isRecord(sourceNet) ? sourceNet.name : sourceNet;
-  const code = isRecord(sourceNet) ? sourceNet.number : sourceNet;
-  const network: NetDetails = {
-    ...(label(name, 1024) ? { net: name } : {}),
-    ...(netCode(code) ? { netCode: code } : {}),
+function projectNetwork(sourceNet: number | undefined, netName: string | undefined): NetDetails {
+  return {
+    ...(label(netName, 1024) ? { net: netName } : {}),
+    ...(netCode(sourceNet) ? { netCode: sourceNet } : {}),
   };
+}
 
+export function readPcbRoutingDetails(item: RoutingSelectedItem): PcbRoutingDetails {
+  const { kind, data, netName } = item;
+  const network = projectNetwork(data.net, netName);
   if (kind === 'pcb-track') {
-    const { layer, width } = data;
-    const start = copyPosition(data.start);
-    const mid = copyPosition(data.mid);
-    const end = copyPosition(data.end);
+    const { layer, width, start, end } = data;
+    const startPosition = readPosition(start);
+    const middlePosition = 'mid' in data ? readPosition(data.mid) : undefined;
+    const endPosition = readPosition(end);
     return {
       kind,
-      trackDetails: {
+      data: {
         ...network,
         ...(label(layer, 64) ? { layer } : {}),
-        ...(dimension(width) ? { width } : {}),
-        ...(start === undefined ? {} : { start }),
-        ...(mid === undefined ? {} : { mid }),
-        ...(end === undefined ? {} : { end }),
+        ...(width === undefined ? {} : { width }),
+        ...(startPosition === undefined ? {} : { start: startPosition }),
+        ...(middlePosition === undefined ? {} : { mid: middlePosition }),
+        ...(endPosition === undefined ? {} : { end: endPosition }),
       },
     };
   }
 
-  const { type, layers, at, size, drill } = data;
-  const location = isRecord(at) ? copyPosition(at.position) : undefined;
-  const viaKind = type === undefined ? 'through-hole' : type;
+  const { type = 'through-hole', layers, at, size, drill } = data;
+  const location = readPosition(at?.position);
   return {
     kind,
-    viaDetails: {
+    data: {
       ...network,
-      ...(viaType(viaKind) ? { type: viaKind } : {}),
-      ...(layerNames(layers) ? { layers } : {}),
+      type,
+      ...(layers !== undefined && layers.length <= 64 && layers.every((layer) => label(layer, 64))
+        ? { layers }
+        : {}),
       ...(location === undefined ? {} : { position: location }),
       ...(dimension(size) ? { diameter: size } : {}),
       ...(dimension(drill) ? { drill } : {}),

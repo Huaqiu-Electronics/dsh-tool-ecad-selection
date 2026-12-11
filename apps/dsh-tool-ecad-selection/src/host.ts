@@ -1,8 +1,8 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
-import type { Context } from '@deepseek-ai/cordis';
-
+import type { HostSelectionService } from './index.ts';
+import type { ReadSelectionRequest, ToolSelection } from './protocol.ts';
 import {
   maxSelectionMessageBytes,
   parseSelectionMessage,
@@ -20,29 +20,41 @@ type WebRoute = {
 
 type IndexInjection = { kind: 'global'; name: string; value: string };
 
+type JsonValue =
+  | string
+  | number
+  | boolean
+  | null
+  | readonly JsonValue[]
+  | Readonly<{ [key: string]: JsonValue }>;
+type ToolSchema = Readonly<{ [key: string]: JsonValue }>;
+type ToolOutput = ToolSelection | Readonly<{ status: 'invalid_query' }>;
+
 export type ToolDefinition = Readonly<{
   name: string;
   description: string;
-  parameters: Record<string, unknown>;
+  parameters: ToolSchema;
   output: {
-    schema: Record<string, unknown>;
-    render: (args: unknown, value: unknown) => { type: 'text'; text: string }[];
+    schema: ToolSchema;
+    render: (args: unknown, value: ToolOutput) => { type: 'text'; text: string }[];
   };
   timeoutMs: number;
-  execute: (args: unknown, exec: { signal: AbortSignal }) => Promise<unknown>;
+  execute: (args: unknown, exec: { signal: AbortSignal }) => Promise<ToolOutput>;
 }>;
 
-export type HostContext = Context & {
+export type HostContext = {
+  provide: (name: 'ecadPreviewSelection', service: HostSelectionService) => void;
+  effect: (register: () => () => void) => void;
   webServer: { register: (route: WebRoute) => () => void };
   tools: { register: (definition: ToolDefinition) => () => void };
   on: (
     event: 'webserver/index-inject',
     listener: (table: IndexInjection[], peer: { principal: { kind: string } }) => void,
-  ) => unknown;
+  ) => void;
   logger?: { warn: (message: string) => void };
 };
 
-function respond(response: ServerResponse, status: number, body?: unknown): void {
+function respond(response: ServerResponse, status: number, body?: ReadSelectionRequest): void {
   if (response.destroyed) {
     return;
   }

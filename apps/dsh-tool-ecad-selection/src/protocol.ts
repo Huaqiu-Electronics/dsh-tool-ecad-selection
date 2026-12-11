@@ -1,5 +1,13 @@
 import type { PcbTrackDetails, PcbViaDetails } from './pcb/routing-details.ts';
 import { isTrackDetails, isViaDetails } from './pcb/routing-details.ts';
+import type {
+  SchematicPin,
+  SchematicSymbolData,
+  ViewerSelectionSource,
+} from './renderer/selection-types.ts';
+import { isRecord } from './selection.ts';
+
+export type { SchematicPin } from './renderer/selection-types.ts';
 
 export const selectionPath = '/api/ecad-preview-selection';
 export const selectionBootstrapKey = '__DSH_ECAD_SELECTION_TOKEN__';
@@ -10,7 +18,15 @@ export const defaultPinLimit = 25;
 export const maxPinLimit = 100;
 export const maxSelectionMessageBytes = 65_536;
 
-const selectionDetails = ['objects', 'pads', 'tracks', 'vias', 'symbol-details', 'pins'] as const;
+type SelectionDetail = 'objects' | 'pads' | 'tracks' | 'vias' | 'symbol-details' | 'pins';
+const selectionDetails: readonly SelectionDetail[] = [
+  'objects',
+  'pads',
+  'tracks',
+  'vias',
+  'symbol-details',
+  'pins',
+];
 const selectionQueryKeys = new Set([
   'include',
   'references',
@@ -22,7 +38,7 @@ const selectionQueryKeys = new Set([
 ]);
 
 export type SelectionQuery = Readonly<{
-  include?: (typeof selectionDetails)[number];
+  include?: SelectionDetail;
   references?: readonly string[];
   net?: string;
   offset?: number;
@@ -31,28 +47,10 @@ export type SelectionQuery = Readonly<{
   pinLimit?: number;
 }>;
 
-export type ToolSelectionSource = Readonly<{
-  kind: 'pcb' | 'schematic' | '3d';
-  filePath?: string;
-  sheetPath?: string;
-}>;
+export type ToolSelectionSource = ViewerSelectionSource;
 
-export type SchematicPin = Readonly<{
-  number: string;
-  name?: string;
-  electricalType?: string;
-}>;
-
-type SchematicSymbolFields = Readonly<{
-  value?: string;
-  libraryId?: string;
-  footprint?: string;
-}>;
-
-export type SchematicSymbolDetails = SchematicSymbolFields &
-  Readonly<{
-    pins: readonly SchematicPin[];
-  }>;
+export type SchematicSymbolFields = Omit<SchematicSymbolData, 'pins'>;
+export type SchematicSymbolDetails = SchematicSymbolData;
 
 export type ToolSelectionItem = Readonly<{
   kind: string;
@@ -88,10 +86,6 @@ export type SelectionMessage =
   | { action: 'changed'; clientId: string; summary: SelectionSummary }
   | { action: 'result'; clientId: string; requestId: string; result: ToolSelection };
 
-function record(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 function text(value: unknown, maxLength: number): value is string {
   return (
     typeof value === 'string' &&
@@ -105,45 +99,8 @@ function count(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
 
-export function readSchematicSymbolFields(value: unknown): SchematicSymbolFields | undefined {
-  if (!record(value)) {
-    return undefined;
-  }
-  return {
-    ...(text(value.value, 1024) ? { value: value.value } : {}),
-    ...(text(value.libraryId, 1024) ? { libraryId: value.libraryId } : {}),
-    ...(text(value.footprint, 1024) ? { footprint: value.footprint } : {}),
-  };
-}
-
-export function readSchematicPins(value: unknown): SchematicPin[] {
-  if (!record(value) || !Array.isArray(value.pins)) {
-    return [];
-  }
-  return value.pins.flatMap((pin: unknown) => {
-    if (!record(pin) || !text(pin.number, 128)) {
-      return [];
-    }
-    return [
-      {
-        number: pin.number,
-        ...(text(pin.name, 1024) ? { name: pin.name } : {}),
-        ...(text(pin.electricalType, 64) ? { electricalType: pin.electricalType } : {}),
-      },
-    ];
-  });
-}
-
-export function readSchematicSymbolDetails(value: unknown): SchematicSymbolDetails | undefined {
-  const fields = readSchematicSymbolFields(value);
-  if (fields === undefined) {
-    return undefined;
-  }
-  return { ...fields, pins: readSchematicPins(value) };
-}
-
 export function parseSelectionQuery(value: unknown): SelectionQuery | undefined {
-  if (!record(value)) {
+  if (!isRecord(value)) {
     return undefined;
   }
   const { references, net, offset, limit, pinOffset, pinLimit } = value;
@@ -189,8 +146,19 @@ export function parseSelectionQuery(value: unknown): SelectionQuery | undefined 
   };
 }
 
+export function parseReadSelectionRequest(value: unknown): ReadSelectionRequest | undefined {
+  if (!isRecord(value) || typeof value.requestId !== 'string') {
+    return undefined;
+  }
+  const query = parseSelectionQuery(value.query);
+  if (query === undefined) {
+    return undefined;
+  }
+  return { requestId: value.requestId, query };
+}
+
 function parseSelectionSource(value: unknown): ToolSelectionSource | undefined {
-  if (!record(value)) {
+  if (!isRecord(value)) {
     return undefined;
   }
   const { kind, filePath, sheetPath } = value;
@@ -209,7 +177,7 @@ function parseSelectionSource(value: unknown): ToolSelectionSource | undefined {
 }
 
 function isSelectionPad(value: unknown): value is NonNullable<ToolSelectionItem['pads']>[number] {
-  if (!record(value)) {
+  if (!isRecord(value)) {
     return false;
   }
   const { number, net } = value;
@@ -222,7 +190,7 @@ function isSelectionPad(value: unknown): value is NonNullable<ToolSelectionItem[
 }
 
 function isSchematicPin(value: unknown): value is SchematicPin {
-  if (!record(value)) {
+  if (!isRecord(value)) {
     return false;
   }
   return (
@@ -235,7 +203,7 @@ function isSchematicPin(value: unknown): value is SchematicPin {
 
 function isSchematicSymbolFields(value: unknown): value is SchematicSymbolFields {
   return (
-    record(value) &&
+    isRecord(value) &&
     Object.entries(value).every(
       ([key, entry]) => ['value', 'libraryId', 'footprint'].includes(key) && text(entry, 1024),
     )
@@ -255,7 +223,7 @@ const toolItemKeys = new Set([
 ]);
 
 function isSelectionItem(value: unknown): value is ToolSelectionItem {
-  if (!record(value)) {
+  if (!isRecord(value)) {
     return false;
   }
   const {
@@ -303,7 +271,7 @@ function isSelectionItem(value: unknown): value is ToolSelectionItem {
 }
 
 function parseSelectionResult(value: unknown): ToolSelection | undefined {
-  if (!record(value)) {
+  if (!isRecord(value)) {
     return undefined;
   }
   const { status, items, nextOffset } = value;
@@ -325,7 +293,7 @@ function parseSelectionResult(value: unknown): ToolSelection | undefined {
 }
 
 export function parseSelectionMessage(value: unknown): SelectionMessage | undefined {
-  if (!record(value) || !text(value.clientId, 128)) {
+  if (!isRecord(value) || !text(value.clientId, 128)) {
     return undefined;
   }
   const { action, clientId } = value;
@@ -335,7 +303,7 @@ export function parseSelectionMessage(value: unknown): SelectionMessage | undefi
       return { action, clientId };
     }
     case 'changed': {
-      if (!record(value.summary)) {
+      if (!isRecord(value.summary)) {
         return undefined;
       }
       const { sequence, count: total, source } = value.summary;

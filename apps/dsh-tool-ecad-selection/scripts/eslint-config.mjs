@@ -1,5 +1,10 @@
 export const ecadSelectionEslintConfig = [
   {
+    name: 'dsh-no-void-operator',
+    files: ['apps/dsh-tool-ecad-selection/{src,tests,scripts}/**/*.{ts,tsx,mjs}'],
+    rules: { 'no-void': 'error' },
+  },
+  {
     name: 'dsh-explicit-types-and-function-ownership',
     files: ['apps/dsh-tool-ecad-selection/src/**/*.{ts,tsx}'],
     rules: {

@@ -1,12 +1,15 @@
+import type { SelectionMessage } from '../protocol.ts';
 import {
-  parseSelectionQuery,
+  parseReadSelectionRequest,
   selectionBootstrapKey,
   selectionPath,
   selectionTokenHeader,
 } from '../protocol.ts';
 import type { PreviewSelectionReader } from '../selection.ts';
-import { isRecord } from '../selection.ts';
 import { readSelection } from './read-preview-selection.ts';
+
+type OutgoingMessage<Message extends SelectionMessage = SelectionMessage> =
+  Message extends SelectionMessage ? Omit<Message, 'clientId'> : never;
 
 function retryDelay(): Promise<void> {
   return new Promise((resolve) => {
@@ -33,7 +36,9 @@ class SelectionHostConnection {
     };
     this.unsubscribe = reader.subscribeCurrent(this.announce);
     browser.addEventListener('pagehide', this.dispose, { once: true });
-    void this.receive();
+    this.receive().catch((error: unknown) => {
+      console.warn('ECAD selection polling stopped unexpectedly', error);
+    });
   }
 
   dispose = (): void => {
@@ -43,10 +48,12 @@ class SelectionHostConnection {
     this.unsubscribe();
     this.browser.removeEventListener('pagehide', this.dispose);
     this.lifetime.abort();
-    void this.send({ action: 'close' }, true).catch(() => undefined);
+    this.send({ action: 'close' }, true).catch((error: unknown) => {
+      console.info('ECAD selection close notification failed', error);
+    });
   };
 
-  private send(message: Record<string, unknown>, keepalive = false): Promise<Response> {
+  private send(message: OutgoingMessage, keepalive = false): Promise<Response> {
     return this.browser.fetch(selectionPath, {
       method: 'POST',
       headers: this.headers,
@@ -59,10 +66,14 @@ class SelectionHostConnection {
   private announce = (snapshot: ReturnType<PreviewSelectionReader['getCurrent']>): void => {
     const summary = {
       sequence: ++this.sequence,
-      source: snapshot?.source,
+      ...(snapshot === undefined ? {} : { source: snapshot.source }),
       count: snapshot?.items.length ?? 0,
     };
-    void this.send({ action: 'changed', summary }).catch(() => undefined);
+    this.send({ action: 'changed', summary }).catch((error: unknown) => {
+      if (!this.lifetime.signal.aborted) {
+        console.warn('ECAD selection change notification failed', error);
+      }
+    });
   };
 
   private async receive(): Promise<void> {
@@ -80,17 +91,14 @@ class SelectionHostConnection {
           await retryDelay();
           continue;
         }
-        const message: unknown = await response.json();
-        if (!isRecord(message) || typeof message.requestId !== 'string') {
-          continue;
-        }
-        const query = parseSelectionQuery(message.query);
-        if (query === undefined) {
+        const input: unknown = await response.json();
+        const request = parseReadSelectionRequest(input);
+        if (request === undefined) {
           continue;
         }
 
-        const result = readSelection(this.reader, query);
-        await this.send({ action: 'result', requestId: message.requestId, result });
+        const result = readSelection(this.reader, request.query);
+        await this.send({ action: 'result', requestId: request.requestId, result });
       } catch {
         await retryDelay();
       }

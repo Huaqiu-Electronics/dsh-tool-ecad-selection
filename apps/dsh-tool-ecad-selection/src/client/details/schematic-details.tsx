@@ -1,22 +1,21 @@
 import type { ReactElement } from 'react';
 
-import { readSchematicSymbolDetails } from '../../protocol.ts';
+import type { SchematicSymbolDetails } from '../../protocol.ts';
 
 export function SchematicDetails({
   data,
   showPins,
 }: {
-  data: unknown;
+  data: SchematicSymbolDetails | undefined;
   showPins: boolean;
 }): ReactElement | null {
-  const details = readSchematicSymbolDetails(data);
-  if (!details) {
+  if (data === undefined) {
     return null;
   }
   const fields = [
-    { label: '器件值', value: details.value },
-    { label: '符号库', value: details.libraryId },
-    { label: '封装', value: details.footprint },
+    { label: '器件值', value: data.value },
+    { label: '符号库', value: data.libraryId },
+    { label: '封装', value: data.footprint },
   ].filter(({ value }) => value);
 
   return (
@@ -38,9 +37,9 @@ export function SchematicDetails({
           ))}
         </dl>
       ) : null}
-      {details.pins.length > 0 ? (
+      {data.pins.length > 0 ? (
         <details open={showPins} style={{ marginBlockStart: 4 }}>
-          <summary style={{ cursor: 'pointer' }}>引脚（{details.pins.length}）</summary>
+          <summary style={{ cursor: 'pointer' }}>引脚（{data.pins.length}）</summary>
           <table
             style={{
               inlineSize: '100%',
@@ -63,7 +62,7 @@ export function SchematicDetails({
               </tr>
             </thead>
             <tbody style={{ overflowWrap: 'anywhere' }}>
-              {details.pins.map((pin) => (
+              {data.pins.map((pin) => (
                 <tr key={pin.number}>
                   <td>{pin.number}</td>
                   <td>{pin.name || '—'}</td>

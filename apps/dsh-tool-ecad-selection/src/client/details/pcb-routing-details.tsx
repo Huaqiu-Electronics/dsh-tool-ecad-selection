@@ -2,7 +2,7 @@ import type { ReactElement } from 'react';
 import { useState } from 'react';
 
 import { readPcbRoutingDetails } from '../../pcb/routing-details.ts';
-import type { SelectedItem } from '../../selection.ts';
+import type { RoutingSelectedItem } from '../../selection.ts';
 
 const viaTypes = { 'through-hole': '通孔', 'blind': '盲孔或埋孔', 'micro': '微孔' };
 
@@ -37,13 +37,10 @@ export function PcbRoutingDetails({
   item,
   compact = false,
 }: {
-  item: SelectedItem;
+  item: RoutingSelectedItem;
   compact?: boolean;
-}): ReactElement | null {
+}): ReactElement {
   const [expanded, setExpanded] = useState(false);
-  if (item.kind !== 'pcb-track' && item.kind !== 'pcb-via') {
-    return null;
-  }
   if (!compact) {
     return <RoutingFields item={item} />;
   }
@@ -58,29 +55,26 @@ export function PcbRoutingDetails({
   );
 }
 
-function RoutingFields({ item }: { item: SelectedItem }): ReactElement | null {
-  const details = readPcbRoutingDetails(item.kind, item.data, item.netName);
-  if (details === undefined) {
-    return null;
-  }
-
-  const track = details.kind === 'pcb-track' ? details.trackDetails : undefined;
-  const via = details.kind === 'pcb-via' ? details.viaDetails : undefined;
-  const fields = [
-    {
-      label: '网络',
-      value: network(details.kind === 'pcb-track' ? details.trackDetails : details.viaDetails),
-    },
-    { label: '类型', value: via?.type === undefined ? undefined : viaTypes[via.type] },
-    { label: '板层', value: track?.layer ?? via?.layers?.join('、') },
-    { label: '线宽', value: millimetres(track?.width) },
-    { label: '起点', value: coordinates(track?.start) },
-    { label: '中点', value: coordinates(track?.mid) },
-    { label: '终点', value: coordinates(track?.end) },
-    { label: '位置', value: coordinates(via?.position) },
-    { label: '外径', value: millimetres(via?.diameter) },
-    { label: '孔径', value: millimetres(via?.drill) },
-  ].filter(({ value }) => value);
+function RoutingFields({ item }: { item: RoutingSelectedItem }): ReactElement | null {
+  const details = readPcbRoutingDetails(item);
+  const { kind, data } = details;
+  const rows =
+    kind === 'pcb-track'
+      ? [
+          { label: '板层', value: data.layer },
+          { label: '线宽', value: millimetres(data.width) },
+          { label: '起点', value: coordinates(data.start) },
+          { label: '中点', value: coordinates(data.mid) },
+          { label: '终点', value: coordinates(data.end) },
+        ]
+      : [
+          { label: '类型', value: data.type === undefined ? undefined : viaTypes[data.type] },
+          { label: '板层', value: data.layers?.join('、') },
+          { label: '位置', value: coordinates(data.position) },
+          { label: '外径', value: millimetres(data.diameter) },
+          { label: '孔径', value: millimetres(data.drill) },
+        ];
+  const fields = [{ label: '网络', value: network(data) }, ...rows].filter(({ value }) => value);
   if (fields.length === 0) {
     return null;
   }

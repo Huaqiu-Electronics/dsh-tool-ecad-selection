@@ -2,9 +2,9 @@ import type { ReactElement } from 'react';
 import { useId, useRef, useState, useSyncExternalStore } from 'react';
 
 import type {
-  EntityRef,
   PreviewSelectionReader,
   SelectedItem,
+  SelectedItemRef,
   SelectionSnapshot,
 } from '../selection.ts';
 import { selectionKey } from '../selection.ts';
@@ -35,7 +35,7 @@ export function SelectionDock({
   remove,
 }: {
   reader: PreviewSelectionReader;
-  remove?: (snapshot: SelectionSnapshot, item: EntityRef) => void;
+  remove?: (snapshot: SelectionSnapshot, item: SelectedItemRef) => void;
 }): ReactElement | null {
   const snapshot = useSyncExternalStore(reader.subscribeCurrent, reader.getCurrent);
   if (!snapshot?.items.length) {
@@ -50,7 +50,7 @@ function SelectedItemsCard({
   remove,
 }: {
   snapshot: SelectionSnapshot;
-  remove: ((snapshot: SelectionSnapshot, item: EntityRef) => void) | undefined;
+  remove: ((snapshot: SelectionSnapshot, item: SelectedItemRef) => void) | undefined;
 }): ReactElement {
   const [panel, setPanel] = useState<PanelState>('closed');
   const triggerRef = useRef<HTMLButtonElement>(null);
