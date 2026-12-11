@@ -46,6 +46,9 @@
     "test:unit": "vitest run --config vitest.unit.config.ts --passWithNoTests",
     "typecheck": "tsc -p tsconfig.vitest.json --pretty false"
   },
+  "dependencies": {
+    "@huaqiu/kicad-sexpr-parser": "^0.1.4"
+  },
   "devDependencies": {
     "@deepseek-ai/cordis": "^4.0.5",
     "@types/node": "^24.3.0",

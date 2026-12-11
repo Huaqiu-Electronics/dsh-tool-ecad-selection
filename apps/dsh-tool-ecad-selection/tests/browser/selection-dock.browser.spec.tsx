@@ -6,11 +6,12 @@ import { SelectionDock } from '../../src/client/dock.tsx';
 import { readSelection } from '../../src/client/read-preview-selection.ts';
 import { ViewerSelectionManager } from '../../src/client/viewer-manager.ts';
 import type {
+  PcbSelectionItem,
   PcbSelectionKind,
-  SelectedItem,
   ViewerSelectionRegistration,
 } from '../../src/selection.ts';
 import { viewerSelectionEvent } from '../../src/selection.ts';
+import { footprintItem, lineTrackData, padData, viaItem } from '../fixtures/pcb-selection.ts';
 
 let cleanup: (() => void) | undefined;
 afterEach(() => {
@@ -58,7 +59,7 @@ function mountViewer(parent: HTMLElement, filePath: string, kind: 'pcb' | 'schem
     applySelection,
     dispose: () => lifetime.abort(),
     handlers,
-    select(gesture: 'click' | 'box', candidates: readonly SelectedItem[]) {
+    select(gesture: 'click' | 'box', candidates: readonly PcbSelectionItem[]) {
       const kinds = new Set<string>(gesture === 'click' ? clickKinds : boxKinds);
       handlers?.onCommit({
         items: candidates.filter((item) => kinds.has(item.kind)),
@@ -81,7 +82,7 @@ test('clears selection on editor tab hide and preserves it on conversation hide'
     secondWrapper.remove();
   };
 
-  const items = [{ kind: 'pcb-footprint', id: 'a-u1', reference: 'U1' }];
+  const items = [footprintItem('a-u1', 'U1')];
   a.handlers.onCommit({ mode: 'replace', items });
   firstWrapper.hidden = true;
   await Promise.resolve();
@@ -101,7 +102,7 @@ test('clears selection on editor tab hide and preserves it on conversation hide'
   expect(manager.getCurrent()).toBeUndefined();
   b.handlers.onCommit({
     mode: 'replace',
-    items: [{ kind: 'pcb-footprint', id: 'b-u1', reference: 'U1' }],
+    items: [footprintItem('b-u1', 'U1')],
   });
   expect(readSelection(manager, {})).toMatchObject({
     source: { filePath: 'C:/boards/b.kicad_pcb' },
@@ -109,6 +110,49 @@ test('clears selection on editor tab hide and preserves it on conversation hide'
   });
   b.dispose();
   expect(readSelection(manager, {})).toEqual({ status: 'empty' });
+});
+
+test('preserves typed PCB data and ignores invalid Viewer registrations', () => {
+  const manager = new ViewerSelectionManager(document);
+  const wrapper = document.body.appendChild(document.createElement('div'));
+  const filePath = 'C:/boards/board.kicad_pcb';
+  const viewer = mountViewer(wrapper, filePath);
+  cleanup = () => {
+    manager.dispose();
+    wrapper.remove();
+  };
+
+  document.dispatchEvent(
+    new CustomEvent(viewerSelectionEvent, {
+      detail: {
+        instanceId: 1,
+        source: { kind: 'pcb' },
+        canvas: document.createElement('canvas'),
+        signal: new AbortController().signal,
+        connect() {},
+      },
+    }),
+  );
+  const item = {
+    kind: 'pcb-track',
+    id: 'track1',
+    netName: 'GND',
+    data: lineTrackData({
+      start: { x: 1, y: 2 },
+      end: { x: 3, y: 4 },
+      width: 0.25,
+      layer: 'F.Cu',
+      net: 1,
+      tstamp: 'track-stamp',
+    }),
+  } satisfies PcbSelectionItem;
+  viewer.handlers.onCommit({ mode: 'replace', items: [item] });
+  const selection = manager.getCurrent();
+  expect(selection?.items).toEqual([item]);
+  expect(selection?.items[0]).toBe(item);
+
+  viewer.handlers.onCommit({ mode: 'replace', items: [] });
+  expect(manager.getCurrent()).toBeUndefined();
 });
 
 test('aligns the card, keeps details open, and projects only requested pad data', async () => {
@@ -143,21 +187,12 @@ test('aligns the card, keeps details open, and projects only requested pad data'
   viewer.handlers.onCommit({
     mode: 'replace',
     items: [
-      {
-        kind: 'pcb-footprint',
-        id: 'r1',
-        reference: 'R1',
-        value: '10k',
-        data: {
-          library_link: 'Resistor_SMD:R_0603_1608Metric',
-          layer: 'F.Cu',
-          pads: [
-            { number: '1', net: { name: 'GND' }, size: { x: 0.9, y: 0.95 } },
-            { number: '2', net: 'VCC' },
-          ],
-        },
-      },
-      { kind: 'pcb-footprint', id: 'r2', reference: 'R2' },
+      footprintItem('r1', 'R1', '10k', {
+        library_link: 'Resistor_SMD:R_0603_1608Metric',
+        layer: 'F.Cu',
+        pads: [padData('1', 'GND', { x: 0.9, y: 0.95 }), padData('2', 'VCC')],
+      }),
+      footprintItem('r2', 'R2'),
     ],
   });
   const trigger = page.getByRole('button', { name: /2 PCB footprints selected/ });
@@ -173,7 +208,11 @@ test('aligns the card, keeps details open, and projects only requested pad data'
   const panel = page.getByRole('region', { name: 'PCB selection details' });
   await expect.element(panel).toHaveTextContent('board.kicad_pcb');
   await expect.element(panel).toHaveTextContent('R2');
-  await panel.getByText('封装详情', { exact: true }).click();
+  await panel
+    .getByRole('listitem')
+    .filter({ hasText: 'R1' })
+    .getByText('封装详情', { exact: true })
+    .click();
   await expect.element(panel.getByText('10k', { exact: true })).toBeVisible();
   await expect.element(panel.getByText('Resistor_SMD:R_0603_1608Metric')).toBeVisible();
   await expect.element(panel.getByText('F.Cu', { exact: true })).toBeVisible();
@@ -246,20 +285,34 @@ test('filters PCB clicks and boxes by type and removes disabled items from the s
   };
   root.render(<SelectionDock reader={manager} />);
   const candidates = [
-    { kind: 'pcb-footprint', id: 'r1', reference: 'R1' },
+    footprintItem('r1', 'R1'),
     {
       kind: 'pcb-track',
       id: 'track1',
       netName: 'GND',
-      data: { layer: 'F.Cu', width: 0.25, start: { x: 1, y: 2 }, end: { x: 3, y: 4 } },
+      data: lineTrackData({
+        start: { x: 1, y: 2 },
+        end: { x: 3, y: 4 },
+        width: 0.25,
+        layer: 'F.Cu',
+        net: 1,
+        tstamp: 'track1',
+      }),
     },
-    {
-      kind: 'pcb-via',
-      id: 'via1',
-      netName: 'GND',
-      data: { at: { position: { x: 3, y: 4 } }, drill: 0.4, size: 0.8, layers: ['F.Cu', 'B.Cu'] },
-    },
-  ];
+    viaItem(
+      'via1',
+      {
+        type: 'through-hole',
+        at: { position: { x: 3, y: 4 } },
+        drill: 0.4,
+        size: 0.8,
+        layers: ['F.Cu', 'B.Cu'],
+        net: 1,
+        tstamp: 'via-stamp',
+      },
+      'GND',
+    ),
+  ] satisfies PcbSelectionItem[];
 
   viewer.select('box', candidates);
   await expect

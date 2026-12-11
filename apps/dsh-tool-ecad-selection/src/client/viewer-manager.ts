@@ -1,7 +1,7 @@
 import type {
-  EntityRef,
   PreviewSelectionReader,
   SelectedItem,
+  SelectedItemRef,
   SelectionOperation,
   SelectionSnapshot,
   ViewerSelectionController,
@@ -63,7 +63,7 @@ export class ViewerSelectionManager implements PreviewSelectionReader {
     };
   };
 
-  remove = (snapshot: SelectionSnapshot, item: EntityRef): void => {
+  remove = (snapshot: SelectionSnapshot, item: SelectedItemRef): void => {
     if (this.currentSelection === snapshot && this.activeViewer !== undefined) {
       this.commit(this.activeViewer, { mode: 'remove', items: [item] });
     }
@@ -80,10 +80,13 @@ export class ViewerSelectionManager implements PreviewSelectionReader {
   }
 
   private onViewerRegistration = (event: Event): void => {
-    if (!(event instanceof CustomEvent) || !isViewerRegistration(event.detail)) {
+    if (!(event instanceof CustomEvent)) {
       return;
     }
-    const registration = event.detail;
+    const registration: unknown = event.detail;
+    if (!isViewerRegistration(registration)) {
+      return;
+    }
     if (registration.signal.aborted || registration.canvas.ownerDocument !== this.document) {
       return;
     }
@@ -142,10 +145,13 @@ export class ViewerSelectionManager implements PreviewSelectionReader {
 
   private mountFilter(viewer: MountedViewer): (() => void) | undefined {
     const { controller, registration } = viewer;
+    if (registration.source.kind !== 'pcb' || controller === undefined) {
+      return undefined;
+    }
+    const { setClickSelectionKinds, setBoxSelectionKinds } = controller;
     if (
-      registration.source.kind !== 'pcb' ||
-      typeof controller?.setClickSelectionKinds !== 'function' ||
-      typeof controller.setBoxSelectionKinds !== 'function'
+      typeof setClickSelectionKinds !== 'function' ||
+      typeof setBoxSelectionKinds !== 'function'
     ) {
       return undefined;
     }

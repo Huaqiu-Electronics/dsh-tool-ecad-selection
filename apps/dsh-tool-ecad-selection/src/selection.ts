@@ -1,27 +1,36 @@
-export type EntityRef = Readonly<{ kind: string; id: string }>;
+import type {
+  EntityRef,
+  PcbSelectionItem,
+  PcbTrackItem,
+  PcbViaItem,
+  RendererSelectionOperation,
+  SchematicPreviewSymbolItem,
+  ViewerSelectionSource,
+} from './renderer/selection-types.ts';
 
-export type DrawingSource = Readonly<{
-  kind: 'pcb' | 'schematic' | '3d';
-  filePath?: string;
-  sheetPath?: string;
-}>;
+export type {
+  EntityRef,
+  PcbFootprintItem,
+  PcbPadItem,
+  PcbSelectionItem,
+  PcbTrackItem,
+  PcbViaItem,
+} from './renderer/selection-types.ts';
 
-export type SelectedItem = EntityRef &
-  Readonly<{
-    netName?: string;
-    reference?: string;
-    value?: string;
-    data?: unknown;
-  }>;
+export type DrawingSource = ViewerSelectionSource;
+
+export type RoutingSelectedItem = PcbTrackItem | PcbViaItem;
+
+export type SelectedItem = PcbSelectionItem | SchematicPreviewSymbolItem;
+
+export type SelectedItemRef = EntityRef<SelectedItem['kind']>;
 
 export type SelectionSnapshot = Readonly<{
   source: DrawingSource;
   items: readonly SelectedItem[];
 }>;
 
-export type SelectionOperation =
-  | Readonly<{ mode: 'replace' | 'add'; items: readonly SelectedItem[] }>
-  | Readonly<{ mode: 'remove'; items: readonly EntityRef[] }>;
+export type SelectionOperation = RendererSelectionOperation<SelectedItem>;
 
 export interface PreviewSelectionReader {
   getCurrent: () => SelectionSnapshot | undefined;
@@ -30,11 +39,18 @@ export interface PreviewSelectionReader {
 
 export const viewerSelectionEvent = 'ecad-viewer:selection-v1';
 
-export const pcbSelectionKinds = ['pcb-footprint', 'pcb-track', 'pcb-via'] as const;
-export type PcbSelectionKind = (typeof pcbSelectionKinds)[number];
+export type PcbSelectionKind = Extract<
+  SelectedItem['kind'],
+  'pcb-footprint' | 'pcb-track' | 'pcb-via'
+>;
+export const pcbSelectionKinds: readonly PcbSelectionKind[] = [
+  'pcb-footprint',
+  'pcb-track',
+  'pcb-via',
+];
 
 export interface ViewerSelectionController {
-  applySelection: (items: readonly EntityRef[]) => void;
+  applySelection: (items: readonly SelectedItemRef[]) => void;
   setBoxSelectionKinds?: (kinds: readonly PcbSelectionKind[]) => void;
   setClickSelectionKinds?: (kinds: readonly PcbSelectionKind[]) => void;
 }

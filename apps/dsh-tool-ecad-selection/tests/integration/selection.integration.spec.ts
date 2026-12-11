@@ -1,5 +1,4 @@
 import { createServer } from 'node:http';
-import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 
 import { expect, it, vi } from 'vitest';
@@ -8,60 +7,79 @@ import { readSelection } from '../../src/client/read-preview-selection.ts';
 import type { HostContext, ToolDefinition } from '../../src/host.ts';
 import type { HostSelectionService } from '../../src/index.ts';
 import { apply } from '../../src/index.ts';
-import type { SelectionQuery, SelectionSummary } from '../../src/protocol.ts';
-import { parseSelectionQuery, selectionPath, selectionTokenHeader } from '../../src/protocol.ts';
+import type { ReadSelectionRequest, SelectionQuery, SelectionSummary } from '../../src/protocol.ts';
+import {
+  parseReadSelectionRequest,
+  selectionPath,
+  selectionTokenHeader,
+} from '../../src/protocol.ts';
 import type { SelectionSnapshot } from '../../src/selection.ts';
 import { isRecord } from '../../src/selection.ts';
 import { SelectionBridge } from '../../src/store.ts';
+import {
+  arcTrackData,
+  footprintItem,
+  lineTrackData,
+  padData,
+  viaItem,
+} from '../fixtures/pcb-selection.ts';
 
 type Route = Parameters<HostContext['webServer']['register']>[0];
 type BootstrapListener = Parameters<HostContext['on']>[1];
 
+async function readRequest(response: Response): Promise<ReadSelectionRequest> {
+  const input: unknown = await response.json();
+  const request = parseReadSelectionRequest(input);
+  if (request === undefined) {
+    throw new Error('Expected a browser selection read');
+  }
+  return request;
+}
+
 async function openBridge() {
-  let route: Route | undefined;
-  let tool: ToolDefinition | undefined;
-  let service: HostSelectionService | undefined;
-  let inject: BootstrapListener | undefined;
+  const registered: {
+    route?: Route;
+    tool?: ToolDefinition;
+    service?: HostSelectionService;
+    inject?: BootstrapListener;
+  } = {};
   const disposers: VoidFunction[] = [];
-  const context = {
+  const context: HostContext = {
     webServer: {
       register(next: Route) {
-        route = next;
+        registered.route = next;
         return () => {
-          route = undefined;
+          delete registered.route;
         };
       },
     },
     tools: {
       register(next: ToolDefinition) {
-        tool = next;
+        registered.tool = next;
         return () => {
-          tool = undefined;
+          delete registered.tool;
         };
       },
     },
     on(_event: string, listen: BootstrapListener) {
-      inject = listen;
+      registered.inject = listen;
     },
     provide(_name: string, value: HostSelectionService) {
-      service = value;
+      registered.service = value;
     },
     effect(register: () => VoidFunction) {
       disposers.push(register());
     },
   };
-  apply(context as unknown as HostContext);
+  apply(context);
+  const { route, tool, service, inject } = registered;
   if (route === undefined || tool === undefined || service === undefined || inject === undefined) {
     throw new Error('Selection bridge did not register');
   }
-  const handler = route as Route;
-  const registeredTool = tool as ToolDefinition;
-  const registeredService = service as HostSelectionService;
-  const bootstrap = inject as BootstrapListener;
   const owner: Parameters<BootstrapListener>[0] = [];
   const guest: Parameters<BootstrapListener>[0] = [];
-  bootstrap(owner, { principal: { kind: 'owner' } });
-  bootstrap(guest, { principal: { kind: 'guest' } });
+  inject(owner, { principal: { kind: 'owner' } });
+  inject(guest, { principal: { kind: 'guest' } });
 
   const token = owner[0]?.value;
   if (token === undefined) {
@@ -69,11 +87,16 @@ async function openBridge() {
   }
   expect(guest).toEqual([]);
   const server = createServer((request, response) => {
-    void handler.handler(request, response);
+    route.handler(request, response).catch((error: unknown) => {
+      response.destroy(error instanceof Error ? error : new Error('Selection route failed'));
+    });
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const { port } = server.address() as AddressInfo;
-  const url = 'http://127.0.0.1:' + String(port) + selectionPath;
+  const address = server.address();
+  if (address === null || typeof address === 'string') {
+    throw new Error('Expected a TCP server address');
+  }
+  const url = 'http://127.0.0.1:' + String(address.port) + selectionPath;
   const post = (message: unknown, capability = token, signal?: AbortSignal) => {
     return fetch(url, {
       method: 'POST',
@@ -84,8 +107,8 @@ async function openBridge() {
   };
   return {
     post,
-    tool: registeredTool,
-    service: registeredService,
+    tool,
+    service,
     async close() {
       disposers.reverse().forEach((dispose) => dispose());
       const closed = new Promise<void>((resolve, reject) => {
@@ -120,7 +143,7 @@ it('asks the live viewer for path and object IDs; a prior summary cannot serve a
     const read = host.tool.execute(query, { signal: controller.signal });
     const poll = await host.post({ action: 'poll', clientId });
     expect(poll.status).toBe(200);
-    const request = (await poll.json()) as { requestId: string; query: unknown };
+    const request = await readRequest(poll);
     expect(request.query).toEqual(query);
     const live = {
       status: 'ok',
@@ -135,7 +158,7 @@ it('asks the live viewer for path and object IDs; a prior summary cannot serve a
 
     const emptyRead = host.service.getCurrent();
     const afterClear = await host.post({ action: 'poll', clientId });
-    const next = (await afterClear.json()) as { requestId: string };
+    const next = await readRequest(afterClear);
     expect(
       (
         await host.post({
@@ -188,7 +211,7 @@ it('rejects ambiguous viewer reads and reopens the remaining viewer after page c
     expect((await host.post({ action: 'poll', clientId: second })).status).toBe(204);
     const selection = host.service.getCurrent();
     const poll = await host.post({ action: 'poll', clientId: first });
-    const { requestId } = (await poll.json()) as { requestId: string };
+    const { requestId } = await readRequest(poll);
     expect(
       (
         await host.post({
@@ -263,18 +286,15 @@ async function readFromPreview(
   ).toBe(204);
   const read = host.tool.execute(query, { signal });
   const poll = await host.post({ action: 'poll', clientId });
-  const request: unknown = await poll.json();
-  if (!isRecord(request) || typeof request.requestId !== 'string') {
-    throw new Error('Expected a browser selection read');
-  }
-  const receivedQuery = parseSelectionQuery(request.query);
+  const request = await readRequest(poll);
+  const receivedQuery = request.query;
   expect(receivedQuery).toEqual(query);
   const result = readSelection(
     {
       getCurrent: () => snapshot,
       subscribeCurrent: () => () => {},
     },
-    receivedQuery ?? {},
+    receivedQuery,
   );
   expect(
     (
@@ -292,30 +312,59 @@ async function readFromPreview(
 it('reads only the requested PCB routing details over the selection bridge', async () => {
   const host = await openBridge();
   const source = { kind: 'pcb', filePath: path.resolve('routing.kicad_pcb') } as const;
-  const track = { kind: 'pcb-track', id: 'track-1' };
-  const arc = { kind: 'pcb-track', id: 'arc-1' };
-  const via = { kind: 'pcb-via', id: 'via-1' };
-  const footprint = { kind: 'pcb-footprint', id: 'footprint-1', reference: 'U1' };
+  const track = { kind: 'pcb-track', id: 'track-1' } as const;
+  const arc = { kind: 'pcb-track', id: 'arc-1' } as const;
+  const via = { kind: 'pcb-via', id: 'via-1' } as const;
+  const footprint = {
+    kind: 'pcb-footprint',
+    id: 'footprint-1',
+    reference: 'U1',
+  } as const;
   const start = { x: 100, y: 25 };
   const end = { x: 110, y: 25 };
   const mid = { x: 105, y: 30 };
-  const snapshot = {
+  const snapshot: SelectionSnapshot = {
     source,
     items: [
-      { ...footprint, data: { pads: [{ number: '1', net: { name: 'GND' } }] } },
-      { ...track, netName: 'GND', data: { net: 3, layer: 'F.Cu', width: 0.25, start, end } },
-      { ...arc, netName: 'VCC', data: { net: 5, layer: 'F.Cu', width: 0.2, start, mid, end } },
+      footprintItem('footprint-1', 'U1', 'MCU', { pads: [padData('1', 'GND')] }),
       {
-        ...via,
+        ...track,
         netName: 'GND',
-        data: {
+        data: lineTrackData({
+          start,
+          end,
+          width: 0.25,
+          layer: 'F.Cu',
+          net: 3,
+          tstamp: 'track-1',
+        }),
+      },
+      {
+        ...arc,
+        netName: 'VCC',
+        data: arcTrackData({
+          start,
+          mid,
+          end,
+          width: 0.2,
+          layer: 'F.Cu',
+          net: 5,
+          tstamp: 'arc-1',
+        }),
+      },
+      viaItem(
+        'via-1',
+        {
+          type: 'through-hole',
           net: 3,
           layers: ['F.Cu', 'B.Cu'],
           at: { position: end },
           size: 0.6,
           drill: 0.3,
+          tstamp: 'via-1',
         },
-      },
+        'GND',
+      ),
     ],
   };
   try {
@@ -387,7 +436,7 @@ it('reads only the requested schematic fields over the selection bridge', async 
     filePath: path.resolve('boards', 'ampli_ht.kicad_sch'),
     sheetPath: '/root/vertical',
   } as const;
-  const symbol = { kind: 'schematic-symbol', id: 'native-symbol-id', reference: 'U1' };
+  const symbol = { kind: 'schematic-symbol', id: 'native-symbol-id', reference: 'U1' } as const;
   const symbolDetails = {
     value: 'TL072',
     libraryId: 'Amplifier_Operational:TL072',
@@ -397,11 +446,11 @@ it('reads only the requested schematic fields over the selection bridge', async 
     { number: '1', name: 'OUT', electricalType: 'output' },
     { number: '2', name: 'IN-', electricalType: 'input' },
   ];
-  const snapshot = {
+  const snapshot: SelectionSnapshot = {
     source,
     items: [
       { ...symbol, data: { ...symbolDetails, pins } },
-      { kind: 'schematic-symbol', id: 'other-id', reference: 'U2' },
+      { kind: 'schematic-symbol', id: 'other-id', reference: 'U2', data: { pins: [] } },
     ],
   };
   try {
@@ -454,7 +503,7 @@ it('pages large Unicode schematic pin results through the real HTTP size limit',
     number: String(index + 1),
     name: '测试'.repeat(150),
   }));
-  const snapshot = {
+  const snapshot: SelectionSnapshot = {
     source: { kind: 'schematic', filePath: path.resolve('large.kicad_sch') } as const,
     items: Array.from({ length: 20 }, (_, index) => ({
       kind: 'schematic-symbol',
@@ -507,7 +556,7 @@ it('preserves the active schematic sheet instance and native symbol UUID in a to
     for (const instance of ['vertical', 'horizontal']) {
       const read = host.tool.execute({}, { signal });
       const poll = await host.post({ action: 'poll', clientId });
-      const { requestId } = (await poll.json()) as { requestId: string };
+      const { requestId } = await readRequest(poll);
       const result = {
         status: 'ok',
         source: { kind: 'schematic', filePath, sheetPath: '/root/' + instance },
