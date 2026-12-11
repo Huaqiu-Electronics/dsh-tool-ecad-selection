@@ -7,6 +7,7 @@ import type {
   SelectionQuery,
   SelectionSummary,
   ToolSelection,
+  ToolSelectionItem,
   ToolSelectionSource,
 } from './protocol.ts';
 import { defaultPinLimit, defaultSelectionLimit } from './protocol.ts';
@@ -45,6 +46,53 @@ function absoluteSource(source: ToolSelectionSource): ToolSelectionSource {
     kind: source.kind,
     ...(source.sheetPath === undefined ? {} : { sheetPath: source.sheetPath }),
   };
+}
+
+function matchesSelectionQuery(
+  items: readonly ToolSelectionItem[],
+  query: SelectionQuery,
+): boolean {
+  if (items.length > (query.limit ?? defaultSelectionLimit)) {
+    return false;
+  }
+
+  const routingKind = requestedPcbRoutingKind(query.include);
+  for (const item of items) {
+    if (routingKind !== undefined) {
+      if (item.kind !== routingKind) {
+        return false;
+      }
+      const net = item.trackDetails?.net ?? item.viaDetails?.net;
+      if (query.net !== undefined && net !== query.net) {
+        return false;
+      }
+    }
+
+    if (
+      (item.trackDetails !== undefined && query.include !== 'tracks') ||
+      (item.viaDetails !== undefined && query.include !== 'vias') ||
+      (item.pads !== undefined && query.include !== 'pads') ||
+      (item.symbolDetails !== undefined && query.include !== 'symbol-details')
+    ) {
+      return false;
+    }
+
+    if (item.pins === undefined) {
+      continue;
+    }
+    const pinCount = item.pins.length;
+    if (query.include !== 'pins' || pinCount > (query.pinLimit ?? defaultPinLimit)) {
+      return false;
+    }
+    const nextPinOffset = (query.pinOffset ?? 0) + pinCount;
+    if (
+      item.nextPinOffset !== undefined &&
+      (pinCount === 0 || item.nextPinOffset !== nextPinOffset)
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 class PendingValue<T> {
@@ -262,29 +310,7 @@ export class SelectionBridge {
       return true;
     }
     const { source, items, nextOffset } = result;
-    const query = read.request.query;
-    const limit = query.limit ?? defaultSelectionLimit;
-    const routingKind = requestedPcbRoutingKind(query.include);
-    if (
-      items.length > limit ||
-      items.some(
-        (item) =>
-          (routingKind !== undefined && item.kind !== routingKind) ||
-          (query.include !== 'tracks' && item.trackDetails !== undefined) ||
-          (query.include !== 'vias' && item.viaDetails !== undefined) ||
-          (routingKind !== undefined &&
-            query.net !== undefined &&
-            (item.trackDetails?.net ?? item.viaDetails?.net) !== query.net) ||
-          (query.include !== 'pads' && item.pads !== undefined) ||
-          (query.include !== 'symbol-details' && item.symbolDetails !== undefined) ||
-          (item.pins !== undefined &&
-            (query.include !== 'pins' ||
-              item.pins.length > (query.pinLimit ?? defaultPinLimit) ||
-              (item.nextPinOffset !== undefined &&
-                (item.pins.length === 0 ||
-                  item.nextPinOffset !== (query.pinOffset ?? 0) + item.pins.length)))),
-      )
-    ) {
+    if (!matchesSelectionQuery(items, read.request.query)) {
       read.finish(unavailable);
       return false;
     }

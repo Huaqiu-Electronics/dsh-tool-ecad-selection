@@ -10,8 +10,19 @@ export const defaultPinLimit = 25;
 export const maxPinLimit = 100;
 export const maxSelectionMessageBytes = 65_536;
 
+const selectionDetails = ['objects', 'pads', 'tracks', 'vias', 'symbol-details', 'pins'] as const;
+const selectionQueryKeys = new Set([
+  'include',
+  'references',
+  'net',
+  'offset',
+  'limit',
+  'pinOffset',
+  'pinLimit',
+]);
+
 export type SelectionQuery = Readonly<{
-  include?: 'objects' | 'pads' | 'tracks' | 'vias' | 'symbol-details' | 'pins';
+  include?: (typeof selectionDetails)[number];
   references?: readonly string[];
   net?: string;
   offset?: number;
@@ -135,29 +146,35 @@ export function parseSelectionQuery(value: unknown): SelectionQuery | undefined 
   if (!record(value)) {
     return undefined;
   }
-  const { include, references, net, offset, limit, pinOffset, pinLimit } = value;
+  const { references, net, offset, limit, pinOffset, pinLimit } = value;
+  const include = selectionDetails.find((detail) => detail === value.include);
   if (
-    (include !== undefined &&
-      include !== 'objects' &&
-      include !== 'pads' &&
-      include !== 'tracks' &&
-      include !== 'vias' &&
-      include !== 'symbol-details' &&
-      include !== 'pins') ||
-    (references !== undefined &&
-      (!Array.isArray(references) ||
-        references.length > maxSelectionLimit ||
-        !references.every((entry: unknown) => text(entry, 128)))) ||
-    (net !== undefined && !text(net, 1024)) ||
+    (value.include !== undefined && include === undefined) ||
+    Object.keys(value).some((key) => !selectionQueryKeys.has(key))
+  ) {
+    return undefined;
+  }
+  if (
+    references !== undefined &&
+    (!Array.isArray(references) ||
+      references.length > maxSelectionLimit ||
+      !references.every((reference: unknown) => text(reference, 128)))
+  ) {
+    return undefined;
+  }
+  if (net !== undefined && !text(net, 1024)) {
+    return undefined;
+  }
+  if (
     (offset !== undefined && !count(offset)) ||
-    (limit !== undefined && (!count(limit) || limit < 1 || limit > maxSelectionLimit)) ||
+    (limit !== undefined && (!count(limit) || limit < 1 || limit > maxSelectionLimit))
+  ) {
+    return undefined;
+  }
+  if (
     ((pinOffset !== undefined || pinLimit !== undefined) && include !== 'pins') ||
     (pinOffset !== undefined && !count(pinOffset)) ||
-    (pinLimit !== undefined && (!count(pinLimit) || pinLimit < 1 || pinLimit > maxPinLimit)) ||
-    Object.keys(value).some(
-      (key) =>
-        !['include', 'references', 'net', 'offset', 'limit', 'pinOffset', 'pinLimit'].includes(key),
-    )
+    (pinLimit !== undefined && (!count(pinLimit) || pinLimit < 1 || pinLimit > maxPinLimit))
   ) {
     return undefined;
   }
@@ -172,7 +189,7 @@ export function parseSelectionQuery(value: unknown): SelectionQuery | undefined 
   };
 }
 
-function source(value: unknown): ToolSelectionSource | undefined {
+function parseSelectionSource(value: unknown): ToolSelectionSource | undefined {
   if (!record(value)) {
     return undefined;
   }
@@ -191,7 +208,7 @@ function source(value: unknown): ToolSelectionSource | undefined {
   };
 }
 
-function pad(value: unknown): value is NonNullable<ToolSelectionItem['pads']>[number] {
+function isSelectionPad(value: unknown): value is NonNullable<ToolSelectionItem['pads']>[number] {
   if (!record(value)) {
     return false;
   }
@@ -204,7 +221,7 @@ function pad(value: unknown): value is NonNullable<ToolSelectionItem['pads']>[nu
   );
 }
 
-function pin(value: unknown): value is SchematicPin {
+function isSchematicPin(value: unknown): value is SchematicPin {
   if (!record(value)) {
     return false;
   }
@@ -216,7 +233,7 @@ function pin(value: unknown): value is SchematicPin {
   );
 }
 
-function symbolDetails(value: unknown): value is SchematicSymbolFields {
+function isSchematicSymbolFields(value: unknown): value is SchematicSymbolFields {
   return (
     record(value) &&
     Object.entries(value).every(
@@ -237,33 +254,55 @@ const toolItemKeys = new Set([
   'nextPinOffset',
 ]);
 
-function item(value: unknown): value is ToolSelectionItem {
+function isSelectionItem(value: unknown): value is ToolSelectionItem {
   if (!record(value)) {
     return false;
   }
+  const {
+    kind,
+    id,
+    reference,
+    pads,
+    trackDetails,
+    viaDetails,
+    symbolDetails,
+    pins,
+    nextPinOffset,
+  } = value;
+  if (
+    !text(kind, 64) ||
+    !text(id, 256) ||
+    (reference !== undefined && !text(reference, 128)) ||
+    !Object.keys(value).every((key) => toolItemKeys.has(key))
+  ) {
+    return false;
+  }
+  if (
+    (pads !== undefined && (!Array.isArray(pads) || !pads.every(isSelectionPad))) ||
+    (trackDetails !== undefined && (kind !== 'pcb-track' || !isTrackDetails(trackDetails))) ||
+    (viaDetails !== undefined && (kind !== 'pcb-via' || !isViaDetails(viaDetails)))
+  ) {
+    return false;
+  }
+  if (
+    symbolDetails !== undefined &&
+    (kind !== 'schematic-symbol' || !isSchematicSymbolFields(symbolDetails))
+  ) {
+    return false;
+  }
+  if (pins === undefined) {
+    return nextPinOffset === undefined;
+  }
   return (
-    text(value.kind, 64) &&
-    text(value.id, 256) &&
-    (value.reference === undefined || text(value.reference, 128)) &&
-    (value.pads === undefined || (Array.isArray(value.pads) && value.pads.every(pad))) &&
-    (value.trackDetails === undefined ||
-      (value.kind === 'pcb-track' && isTrackDetails(value.trackDetails))) &&
-    (value.viaDetails === undefined ||
-      (value.kind === 'pcb-via' && isViaDetails(value.viaDetails))) &&
-    (value.symbolDetails === undefined ||
-      (value.kind === 'schematic-symbol' && symbolDetails(value.symbolDetails))) &&
-    (value.pins === undefined ||
-      (value.kind === 'schematic-symbol' &&
-        Array.isArray(value.pins) &&
-        value.pins.length <= maxPinLimit &&
-        value.pins.every(pin))) &&
-    (value.nextPinOffset === undefined ||
-      (Array.isArray(value.pins) && count(value.nextPinOffset))) &&
-    Object.keys(value).every((key) => toolItemKeys.has(key))
+    kind === 'schematic-symbol' &&
+    Array.isArray(pins) &&
+    pins.length <= maxPinLimit &&
+    pins.every(isSchematicPin) &&
+    (nextPinOffset === undefined || count(nextPinOffset))
   );
 }
 
-function result(value: unknown): ToolSelection | undefined {
+function parseSelectionResult(value: unknown): ToolSelection | undefined {
   if (!record(value)) {
     return undefined;
   }
@@ -271,13 +310,13 @@ function result(value: unknown): ToolSelection | undefined {
   if (status === 'empty' || status === 'unavailable') {
     return { status };
   }
-  const drawing = source(value.source);
+  const drawing = parseSelectionSource(value.source);
   if (
     (status !== 'ok' && status !== 'path_unavailable') ||
     drawing === undefined ||
     !Array.isArray(items) ||
     items.length > maxSelectionLimit ||
-    !items.every(item) ||
+    !items.every(isSelectionItem) ||
     (nextOffset !== undefined && !count(nextOffset))
   ) {
     return undefined;
@@ -290,29 +329,38 @@ export function parseSelectionMessage(value: unknown): SelectionMessage | undefi
     return undefined;
   }
   const { action, clientId } = value;
-  if (action === 'poll' || action === 'close') {
-    return { action, clientId };
-  }
-  if (action === 'changed' && record(value.summary)) {
-    const { sequence, count: total } = value.summary;
-    const drawing = source(value.summary.source);
-    if (
-      count(sequence) &&
-      count(total) &&
-      (value.summary.source === undefined || drawing !== undefined)
-    ) {
+  switch (action) {
+    case 'poll':
+    case 'close': {
+      return { action, clientId };
+    }
+    case 'changed': {
+      if (!record(value.summary)) {
+        return undefined;
+      }
+      const { sequence, count: total, source } = value.summary;
+      const drawing = parseSelectionSource(source);
+      if (!count(sequence) || !count(total) || (source !== undefined && drawing === undefined)) {
+        return undefined;
+      }
       return {
         action,
         clientId,
         summary: { sequence, count: total, ...(drawing === undefined ? {} : { source: drawing }) },
       };
     }
-  }
-  if (action === 'result' && text(value.requestId, 128)) {
-    const selection = result(value.result);
-    if (selection !== undefined) {
-      return { action, clientId, requestId: value.requestId, result: selection };
+    case 'result': {
+      if (!text(value.requestId, 128)) {
+        return undefined;
+      }
+      const result = parseSelectionResult(value.result);
+      if (result === undefined) {
+        return undefined;
+      }
+      return { action, clientId, requestId: value.requestId, result };
+    }
+    default: {
+      return undefined;
     }
   }
-  return undefined;
 }

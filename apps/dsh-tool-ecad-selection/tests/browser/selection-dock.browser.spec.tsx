@@ -3,7 +3,7 @@ import { afterEach, expect, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
 
 import { SelectionDock } from '../../src/client/dock.tsx';
-import { readSelection } from '../../src/client/selection-client.ts';
+import { readSelection } from '../../src/client/read-preview-selection.ts';
 import { ViewerSelectionManager } from '../../src/client/viewer-manager.ts';
 import type {
   PcbSelectionKind,

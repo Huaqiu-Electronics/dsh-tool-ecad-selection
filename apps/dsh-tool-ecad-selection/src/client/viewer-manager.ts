@@ -39,47 +39,47 @@ function getEditorTab(canvas: HTMLCanvasElement): HTMLElement | null {
 export class ViewerSelectionManager implements PreviewSelectionReader {
   private readonly lifetime = new AbortController();
   private readonly listeners = new Set<(snapshot: SelectionSnapshot | undefined) => void>();
-  private readonly viewers = new Map<MountedViewer, () => void>();
-  private active: MountedViewer | undefined;
-  private current: SelectionSnapshot | undefined;
+  private readonly viewerCleanups = new Map<MountedViewer, () => void>();
+  private activeViewer: MountedViewer | undefined;
+  private currentSelection: SelectionSnapshot | undefined;
 
   constructor(private readonly document: Document) {
-    document.addEventListener(viewerSelectionEvent, this.register, {
+    document.addEventListener(viewerSelectionEvent, this.onViewerRegistration, {
       signal: this.lifetime.signal,
     });
   }
 
   getCurrent = (): SelectionSnapshot | undefined => {
-    return this.current;
+    return this.currentSelection;
   };
 
   subscribeCurrent = (
     listener: (snapshot: SelectionSnapshot | undefined) => void,
   ): (() => void) => {
     this.listeners.add(listener);
-    listener(this.current);
+    listener(this.currentSelection);
     return () => {
       this.listeners.delete(listener);
     };
   };
 
   remove = (snapshot: SelectionSnapshot, item: EntityRef): void => {
-    if (this.current === snapshot && this.active !== undefined) {
-      this.commit(this.active, { mode: 'remove', items: [item] });
+    if (this.currentSelection === snapshot && this.activeViewer !== undefined) {
+      this.commit(this.activeViewer, { mode: 'remove', items: [item] });
     }
   };
 
   dispose(): void {
     this.lifetime.abort();
-    this.clear();
-    for (const terminate of this.viewers.values()) {
-      terminate();
+    this.clearSelection();
+    for (const cleanup of this.viewerCleanups.values()) {
+      cleanup();
     }
-    this.viewers.clear();
+    this.viewerCleanups.clear();
     this.listeners.clear();
   }
 
-  private register = (event: Event): void => {
+  private onViewerRegistration = (event: Event): void => {
     if (!(event instanceof CustomEvent) || !isViewerRegistration(event.detail)) {
       return;
     }
@@ -95,10 +95,10 @@ export class ViewerSelectionManager implements PreviewSelectionReader {
           return;
         }
         viewer.controller = controller;
-        this.track(viewer);
+        this.watchViewerLifetime(viewer);
       },
       onDragStart: () => {
-        this.activate(viewer, true);
+        this.activateViewer(viewer, 'drag-start');
       },
       onCommit: (operation) => {
         this.commit(viewer, operation);
@@ -106,13 +106,11 @@ export class ViewerSelectionManager implements PreviewSelectionReader {
     });
   };
 
-  private track(viewer: MountedViewer): void {
+  private watchViewerLifetime(viewer: MountedViewer): void {
     const observer = new MutationObserver((records) => {
-      if (
-        this.active === viewer &&
-        (viewer.tab?.hidden || records.some((record) => record.oldValue !== null))
-      ) {
-        this.clear();
+      const wasHidden = records.some((record) => record.oldValue !== null);
+      if (this.activeViewer === viewer && (viewer.tab?.hidden || wasHidden)) {
+        this.clearSelection();
       }
     });
     if (viewer.tab) {
@@ -126,16 +124,16 @@ export class ViewerSelectionManager implements PreviewSelectionReader {
     viewer.registration.signal.addEventListener(
       'abort',
       () => {
-        if (this.active === viewer) {
-          this.clear();
+        if (this.activeViewer === viewer) {
+          this.clearSelection();
         }
-        this.viewers.get(viewer)?.();
-        this.viewers.delete(viewer);
+        this.viewerCleanups.get(viewer)?.();
+        this.viewerCleanups.delete(viewer);
       },
       { once: true, signal: observerLifetime.signal },
     );
     const disposeFilter = this.mountFilter(viewer);
-    this.viewers.set(viewer, () => {
+    this.viewerCleanups.set(viewer, () => {
       disposeFilter?.();
       observer.disconnect();
       observerLifetime.abort();
@@ -153,27 +151,33 @@ export class ViewerSelectionManager implements PreviewSelectionReader {
     }
 
     return mountPcbSelectionFilter(registration.canvas, (kinds) => {
-      const enabled = [...kinds];
-      controller.setClickSelectionKinds?.(enabled);
-      controller.setBoxSelectionKinds?.(enabled);
-      if (this.active === viewer && this.current) {
-        const allowed = new Set<string>(enabled);
-        const removed = this.current.items.filter((item) => !allowed.has(item.kind));
-        if (removed.length > 0) {
-          this.commit(viewer, { mode: 'remove', items: removed });
-        }
+      const enabledKinds = [...kinds];
+      controller.setClickSelectionKinds?.(enabledKinds);
+      controller.setBoxSelectionKinds?.(enabledKinds);
+
+      if (this.activeViewer !== viewer || this.currentSelection === undefined) {
+        return;
+      }
+      const allowed: ReadonlySet<string> = kinds;
+      const disabledItems = this.currentSelection.items.filter((item) => !allowed.has(item.kind));
+      if (disabledItems.length > 0) {
+        this.commit(viewer, { mode: 'remove', items: disabledItems });
       }
     });
   }
 
-  private activate(viewer: MountedViewer, clearImmediately: boolean): boolean {
-    if (!this.viewers.has(viewer) || viewer.registration.signal.aborted || viewer.tab?.hidden) {
+  private activateViewer(viewer: MountedViewer, reason: 'drag-start' | 'commit'): boolean {
+    if (
+      !this.viewerCleanups.has(viewer) ||
+      viewer.registration.signal.aborted ||
+      viewer.tab?.hidden
+    ) {
       return false;
     }
-    if (this.active !== viewer) {
-      this.active?.controller?.applySelection([]);
-      this.active = viewer;
-      if (clearImmediately && this.current !== undefined) {
+    if (this.activeViewer !== viewer) {
+      this.activeViewer?.controller?.applySelection([]);
+      this.activeViewer = viewer;
+      if (reason === 'drag-start' && this.currentSelection !== undefined) {
         this.publish(undefined);
       }
     }
@@ -182,8 +186,10 @@ export class ViewerSelectionManager implements PreviewSelectionReader {
 
   private commit(viewer: MountedViewer, operation: SelectionOperation): void {
     const previous =
-      this.active === viewer && operation.mode !== 'replace' ? (this.current?.items ?? []) : [];
-    if (!this.activate(viewer, false)) {
+      this.activeViewer === viewer && operation.mode !== 'replace'
+        ? (this.currentSelection?.items ?? [])
+        : [];
+    if (!this.activateViewer(viewer, 'commit')) {
       return;
     }
     const selected = new Map(previous.map((item) => [selectionKey(item), item]));
@@ -201,16 +207,16 @@ export class ViewerSelectionManager implements PreviewSelectionReader {
     this.publish(items.length > 0 ? { source: viewer.registration.source, items } : undefined);
   }
 
-  private clear(): void {
-    this.active?.controller?.applySelection([]);
-    this.active = undefined;
-    if (this.current !== undefined) {
+  private clearSelection(): void {
+    this.activeViewer?.controller?.applySelection([]);
+    this.activeViewer = undefined;
+    if (this.currentSelection !== undefined) {
       this.publish(undefined);
     }
   }
 
   private publish(snapshot: SelectionSnapshot | undefined): void {
-    this.current = snapshot;
+    this.currentSelection = snapshot;
     for (const listener of this.listeners) {
       listener(snapshot);
     }

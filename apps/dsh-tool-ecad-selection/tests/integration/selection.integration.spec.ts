@@ -4,7 +4,7 @@ import path from 'node:path';
 
 import { expect, it, vi } from 'vitest';
 
-import { readSelection } from '../../src/client/selection-client.ts';
+import { readSelection } from '../../src/client/read-preview-selection.ts';
 import type { HostContext, ToolDefinition } from '../../src/host.ts';
 import type { HostSelectionService } from '../../src/index.ts';
 import { apply } from '../../src/index.ts';
