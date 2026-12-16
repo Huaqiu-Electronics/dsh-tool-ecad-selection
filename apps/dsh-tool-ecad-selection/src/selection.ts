@@ -59,7 +59,7 @@ export interface ViewerSelectionRegistration {
   readonly canvas: HTMLCanvasElement;
   connect: (handlers: {
     onCommit: (operation: SelectionOperation) => void;
-    onDragStart: () => void;
+    onDragStart?: () => void;
     onMount: (controller: ViewerSelectionController) => void;
   }) => void;
   readonly instanceId: object;

@@ -100,9 +100,7 @@ export class ViewerSelectionManager implements PreviewSelectionReader {
         viewer.controller = controller;
         this.watchViewerLifetime(viewer);
       },
-      onDragStart: () => {
-        this.activateViewer(viewer, 'drag-start');
-      },
+      // A drag can still be cancelled. Only a committed selection changes the active viewer.
       onCommit: (operation) => {
         this.commit(viewer, operation);
       },
@@ -172,7 +170,7 @@ export class ViewerSelectionManager implements PreviewSelectionReader {
     });
   }
 
-  private activateViewer(viewer: MountedViewer, reason: 'drag-start' | 'commit'): boolean {
+  private activateViewer(viewer: MountedViewer): boolean {
     if (
       !this.viewerCleanups.has(viewer) ||
       viewer.registration.signal.aborted ||
@@ -183,9 +181,6 @@ export class ViewerSelectionManager implements PreviewSelectionReader {
     if (this.activeViewer !== viewer) {
       this.activeViewer?.controller?.applySelection([]);
       this.activeViewer = viewer;
-      if (reason === 'drag-start' && this.currentSelection !== undefined) {
-        this.publish(undefined);
-      }
     }
     return true;
   }
@@ -195,7 +190,7 @@ export class ViewerSelectionManager implements PreviewSelectionReader {
       this.activeViewer === viewer && operation.mode !== 'replace'
         ? (this.currentSelection?.items ?? [])
         : [];
-    if (!this.activateViewer(viewer, 'commit')) {
+    if (!this.activateViewer(viewer)) {
       return;
     }
     const selected = new Map(previous.map((item) => [selectionKey(item), item]));
