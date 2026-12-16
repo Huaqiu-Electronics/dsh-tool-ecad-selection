@@ -37,6 +37,10 @@ importers:
         version: 4.2.0(prettier@3.8.1)
 
   apps/dsh-tool-ecad-selection:
+    dependencies:
+      '@huaqiu/kicad-sexpr-parser':
+        specifier: ^0.1.4
+        version: 0.1.4
     devDependencies:
       '@deepseek-ai/cordis':
         specifier: ^4.0.5
@@ -594,6 +598,9 @@ packages:
     peerDependenciesMeta:
       '@noble/hashes':
         optional: true
+
+  '@huaqiu/kicad-sexpr-parser@0.1.4':
+    resolution: {integrity: sha512-SNtX2s+WJvMUeyoc/VBsbesV7ZKqYvQRKYSYnK0y4l6loXfZHY1qJTJmprgTQmPj7DV1/qpdDg2aXKVhlEGL9Q==}
 
   '@humanfs/core@0.19.1':
     resolution: {integrity: sha512-5DyQ4+1JEUzejeK1JGICcideyfUbGixgS9jNgex5nqkW+cY7WZhxBigmieN5Qnw9ZosSNVC9KQKyb+GUaGyKUA==}
@@ -4461,6 +4468,8 @@ snapshots:
 
   '@exodus/bytes@1.15.1':
     optional: true
+
+  '@huaqiu/kicad-sexpr-parser@0.1.4': {}
 
   '@humanfs/core@0.19.1': {}
 

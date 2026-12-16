@@ -98,10 +98,12 @@ test('clears selection on editor tab hide and preserves it on conversation hide'
   await Promise.resolve();
   a.handlers.onCommit({ mode: 'replace', items });
 
-  b.handlers.onDragStart();
-  expect(manager.getCurrent()).toBeUndefined();
+  const beforeDrag = manager.getCurrent();
+  b.handlers.onDragStart?.();
+  expect(manager.getCurrent()).toBe(beforeDrag);
+  expect(readSelection(manager, {})).toMatchObject({ items: [{ id: 'a-u1' }] });
   b.handlers.onCommit({
-    mode: 'replace',
+    mode: 'add',
     items: [footprintItem('b-u1', 'U1')],
   });
   expect(readSelection(manager, {})).toMatchObject({
