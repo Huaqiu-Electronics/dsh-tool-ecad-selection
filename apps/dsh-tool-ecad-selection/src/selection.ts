@@ -51,6 +51,7 @@ export const pcbSelectionKinds: readonly PcbSelectionKind[] = [
 
 export interface ViewerSelectionController {
   applySelection: (items: readonly SelectedItemRef[]) => void;
+  restoreSelection?: (items: readonly SelectedItemRef[]) => void;
   setBoxSelectionKinds?: (kinds: readonly PcbSelectionKind[]) => void;
   setClickSelectionKinds?: (kinds: readonly PcbSelectionKind[]) => void;
 }
@@ -63,6 +64,8 @@ export interface ViewerSelectionRegistration {
     onMount: (controller: ViewerSelectionController) => void;
   }) => void;
   readonly instanceId: object;
+  readonly revealSheet?: (sheetPath: string) => boolean;
+  readonly rootFilePath?: string;
   readonly signal: AbortSignal;
   readonly source: DrawingSource;
 }

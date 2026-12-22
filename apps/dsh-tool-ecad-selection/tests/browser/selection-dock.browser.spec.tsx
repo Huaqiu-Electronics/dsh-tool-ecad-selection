@@ -8,6 +8,7 @@ import { ViewerSelectionManager } from '../../src/client/viewer-manager.ts';
 import type {
   PcbSelectionItem,
   PcbSelectionKind,
+  SelectedItem,
   ViewerSelectionRegistration,
 } from '../../src/selection.ts';
 import { viewerSelectionEvent } from '../../src/selection.ts';
@@ -19,7 +20,16 @@ afterEach(() => {
   cleanup = undefined;
 });
 
-function mountViewer(parent: HTMLElement, filePath: string, kind: 'pcb' | 'schematic' = 'pcb') {
+function mountViewer(
+  parent: HTMLElement,
+  filePath: string,
+  kind: 'pcb' | 'schematic' = 'pcb',
+  options: {
+    sheetPath?: string;
+    rootFilePath?: string;
+    revealSheet?: (path: string) => boolean;
+  } = {},
+) {
   const tab = document.createElement('div');
   tab.setAttribute('data-dockkit-host', '');
   const content = document.createElement('section');
@@ -30,18 +40,22 @@ function mountViewer(parent: HTMLElement, filePath: string, kind: 'pcb' | 'schem
   parent.append(tab);
   const lifetime = new AbortController();
   const applySelection = vi.fn();
+  const restoreSelection = vi.fn();
   let clickKinds: readonly PcbSelectionKind[] = ['pcb-footprint'];
   let boxKinds: readonly PcbSelectionKind[] = ['pcb-footprint'];
   let handlers: Parameters<ViewerSelectionRegistration['connect']>[0] | undefined;
   const detail: ViewerSelectionRegistration = {
     instanceId: {},
-    source: { kind, filePath },
+    source: { kind, filePath, ...(options.sheetPath && { sheetPath: options.sheetPath }) },
+    ...(options.rootFilePath && { rootFilePath: options.rootFilePath }),
+    ...(options.revealSheet && { revealSheet: options.revealSheet }),
     canvas,
     signal: lifetime.signal,
     connect(next) {
       handlers = next;
       next.onMount({
         applySelection,
+        restoreSelection,
         setClickSelectionKinds(kinds) {
           clickKinds = kinds;
         },
@@ -57,6 +71,7 @@ function mountViewer(parent: HTMLElement, filePath: string, kind: 'pcb' | 'schem
   }
   return {
     applySelection,
+    restoreSelection,
     dispose: () => lifetime.abort(),
     handlers,
     select(gesture: 'click' | 'box', candidates: readonly PcbSelectionItem[]) {
@@ -112,6 +127,97 @@ test('clears selection on editor tab hide and preserves it on conversation hide'
   });
   b.dispose();
   expect(readSelection(manager, {})).toEqual({ status: 'empty' });
+});
+
+function conversationPair() {
+  const manager = new ViewerSelectionManager(document);
+  function wrapper(name: string) {
+    const outer = document.body.appendChild(document.createElement('div'));
+    outer.dataset.sidebarRightSession = name;
+    const panel = outer.appendChild(document.createElement('div'));
+    panel.dataset.sidebarRightSession = name;
+    panel.dataset.sidebarRightPanel = 'push';
+    return { outer, panel };
+  }
+  const a = wrapper('a');
+  const b = wrapper('b');
+  b.outer.hidden = true;
+  cleanup = () => {
+    manager.dispose();
+    a.outer.remove();
+    b.outer.remove();
+  };
+  return { manager, a, b };
+}
+
+test.each(['mounted', 'late'])(
+  'restores the latest PCB selection in a %s conversation viewer',
+  async (timing) => {
+    const { manager, a, b } = conversationPair();
+    const path = 'C:/boards/a.kicad_pcb';
+    const first = mountViewer(a.panel, path);
+    const existing = timing === 'mounted' ? mountViewer(b.panel, path) : undefined;
+    const initial = [footprintItem('a-u1', 'U1')];
+    const latest = [footprintItem('a-u2', 'U2')];
+    first.select('box', initial);
+    a.outer.hidden = true;
+    b.outer.hidden = false;
+    await Promise.resolve();
+    const second = existing ?? mountViewer(b.panel, path);
+    await vi.waitFor(() => expect(second.restoreSelection).toHaveBeenCalledWith(initial));
+    first.select('click', latest);
+    expect(manager.getCurrent()?.items).toEqual(initial);
+    second.select('click', latest);
+    a.outer.hidden = false;
+    await Promise.resolve();
+    b.outer.hidden = true;
+    await vi.waitFor(() => expect(first.restoreSelection).toHaveBeenCalledWith(latest));
+    second.dispose();
+    expect(readSelection(manager, {})).toMatchObject({ items: [{ id: 'a-u2' }] });
+    first.tab.hidden = true;
+    await vi.waitFor(() => expect(manager.getCurrent()).toBeUndefined());
+    expect(first.applySelection).toHaveBeenLastCalledWith([]);
+  },
+);
+
+test('does not restore a PCB with the same filename from another project', async () => {
+  const { manager, a, b } = conversationPair();
+  const first = mountViewer(a.panel, 'C:/one/a.kicad_pcb');
+  const second = mountViewer(b.panel, 'C:/two/a.kicad_pcb');
+  first.select('box', [footprintItem('a-u1', 'U1')]);
+  a.outer.hidden = true;
+  b.outer.hidden = false;
+  await vi.waitFor(() => expect(manager.getCurrent()).toBeUndefined());
+  expect(second.restoreSelection).not.toHaveBeenCalled();
+});
+
+test('opens the original sheet instance before restoring its symbols', async () => {
+  const { manager, a, b } = conversationPair();
+  const rootFilePath = 'C:/boards/a.kicad_sch';
+  const child = 'C:/boards/power.kicad_sch';
+  const sheetPath = '/root/second';
+  const first = mountViewer(a.panel, child, 'schematic', { rootFilePath, sheetPath });
+  const revealSheet = vi.fn(() => true);
+  const other = mountViewer(b.panel, child, 'schematic', {
+    rootFilePath,
+    sheetPath: '/root/first',
+    revealSheet,
+  });
+  const symbol: SelectedItem = {
+    kind: 'schematic-symbol',
+    id: 'r1',
+    reference: 'R201',
+    data: { value: '1k', libraryId: 'Device:R', footprint: '', pins: [] },
+  };
+  first.handlers.onCommit({ mode: 'replace', items: [symbol] });
+  a.outer.hidden = true;
+  b.outer.hidden = false;
+  await vi.waitFor(() => expect(revealSheet).toHaveBeenCalledWith(sheetPath));
+  expect(other.restoreSelection).not.toHaveBeenCalled();
+  other.dispose();
+  const current = mountViewer(b.panel, child, 'schematic', { rootFilePath, sheetPath });
+  await vi.waitFor(() => expect(current.restoreSelection).toHaveBeenCalledWith([symbol]));
+  expect(manager.getCurrent()?.source.sheetPath).toBe(sheetPath);
 });
 
 test('preserves typed PCB data and ignores invalid Viewer registrations', () => {
