@@ -12,6 +12,7 @@ import { mountPcbSelectionFilter } from './pcb/selection-filter.ts';
 
 interface MountedViewer {
   controller?: ViewerSelectionController;
+  readonly panel: HTMLElement | null;
   readonly registration: ViewerSelectionRegistration;
   readonly tab: HTMLElement | null;
 }
@@ -25,9 +26,24 @@ function isViewerRegistration(value: unknown): value is ViewerSelectionRegistrat
     (value.source.kind === 'pcb' || value.source.kind === 'schematic') &&
     (value.source.sheetPath === undefined || typeof value.source.sheetPath === 'string') &&
     (value.source.filePath === undefined || typeof value.source.filePath === 'string') &&
+    (value.rootFilePath === undefined || typeof value.rootFilePath === 'string') &&
+    (value.revealSheet === undefined || typeof value.revealSheet === 'function') &&
     value.canvas instanceof HTMLCanvasElement &&
     value.signal instanceof AbortSignal &&
     typeof value.connect === 'function'
+  );
+}
+
+function sameFile(a?: string, b?: string): boolean {
+  return !!a && a.replaceAll('\\', '/') === b?.replaceAll('\\', '/');
+}
+
+function sameDrawing(a: MountedViewer, b: MountedViewer): boolean {
+  const left = a.registration;
+  const right = b.registration;
+  return sameFile(
+    left.rootFilePath ?? left.source.filePath,
+    right.rootFilePath ?? right.source.filePath,
   );
 }
 
@@ -90,7 +106,13 @@ export class ViewerSelectionManager implements PreviewSelectionReader {
     if (registration.signal.aborted || registration.canvas.ownerDocument !== this.document) {
       return;
     }
-    const viewer: MountedViewer = { registration, tab: getEditorTab(registration.canvas) };
+    const viewer: MountedViewer = {
+      registration,
+      tab: getEditorTab(registration.canvas),
+      panel: registration.canvas.closest(
+        '[data-sidebar-right-session]:not([data-sidebar-right-panel])',
+      ),
+    };
 
     registration.connect({
       onMount: (controller) => {
@@ -109,17 +131,29 @@ export class ViewerSelectionManager implements PreviewSelectionReader {
 
   private watchViewerLifetime(viewer: MountedViewer): void {
     const observer = new MutationObserver((records) => {
-      const wasHidden = records.some((record) => record.oldValue !== null);
-      if (this.activeViewer === viewer && (viewer.tab?.hidden || wasHidden)) {
+      const tabHidden = records.some(
+        (record) => record.target === viewer.tab && record.oldValue === null,
+      );
+      if (this.activeViewer === viewer && tabHidden) {
         this.clearSelection();
+        return;
+      }
+      if (
+        viewer.registration.source.kind === this.currentSelection?.source.kind &&
+        records.some((record) => record.target === viewer.panel)
+      ) {
+        // The outgoing panel may hide after the next one has already appeared.
+        for (const candidate of this.viewerCleanups.keys()) {
+          if (candidate.registration.source.kind === this.currentSelection?.source.kind) {
+            this.restoreVisibleDrawing(candidate);
+          }
+        }
       }
     });
-    if (viewer.tab) {
-      observer.observe(viewer.tab, {
-        attributes: true,
-        attributeFilter: ['hidden'],
-        attributeOldValue: true,
-      });
+    for (const container of [viewer.tab, viewer.panel]) {
+      if (container) {
+        observer.observe(container, { attributeFilter: ['hidden'], attributeOldValue: true });
+      }
     }
     const observerLifetime = new AbortController();
     viewer.registration.signal.addEventListener(
@@ -139,6 +173,78 @@ export class ViewerSelectionManager implements PreviewSelectionReader {
       observer.disconnect();
       observerLifetime.abort();
     });
+    this.restoreVisibleDrawing(viewer);
+  }
+
+  private partner(viewer: MountedViewer): MountedViewer | undefined {
+    if (!viewer.tab) {
+      return undefined;
+    }
+    for (const candidate of this.viewerCleanups.keys()) {
+      if (
+        candidate.tab === viewer.tab &&
+        candidate.registration.source.kind !== viewer.registration.source.kind
+      ) {
+        return candidate;
+      }
+    }
+    return undefined;
+  }
+
+  private restoreVisibleDrawing(viewer: MountedViewer): void {
+    const previous = this.activeViewer;
+    const snapshot = this.currentSelection;
+    if (
+      !snapshot ||
+      !previous?.panel?.hidden ||
+      !viewer.panel ||
+      viewer.panel.hidden ||
+      viewer.tab?.hidden
+    ) {
+      return;
+    }
+
+    // The two previews can finish loading in either order.
+    const target =
+      viewer.registration.source.kind === snapshot.source.kind ? viewer : this.partner(viewer);
+    if (!target?.controller) {
+      return;
+    }
+    const previousPartner = this.partner(previous);
+    const partner = this.partner(target);
+    if (
+      previousPartner &&
+      !partner &&
+      !target.registration.canvas.closest('[data-review="false"]')
+    ) {
+      return;
+    }
+    if (
+      !sameDrawing(previous, target) ||
+      (previousPartner && partner && !sameDrawing(previousPartner, partner))
+    ) {
+      this.clearSelection();
+      return;
+    }
+    const { source, revealSheet } = target.registration;
+    if (snapshot.source.sheetPath !== source.sheetPath) {
+      const path = snapshot.source.sheetPath;
+      if (!path || !revealSheet?.(path)) {
+        this.clearSelection();
+      }
+      return;
+    }
+    if (!sameFile(source.filePath, snapshot.source.filePath)) {
+      this.clearSelection();
+      return;
+    }
+    if (this.activateViewer(target)) {
+      if (target.controller.restoreSelection) {
+        target.controller.restoreSelection(snapshot.items);
+      } else {
+        target.controller.applySelection(snapshot.items);
+      }
+    }
   }
 
   private mountFilter(viewer: MountedViewer): (() => void) | undefined {
@@ -174,7 +280,8 @@ export class ViewerSelectionManager implements PreviewSelectionReader {
     if (
       !this.viewerCleanups.has(viewer) ||
       viewer.registration.signal.aborted ||
-      viewer.tab?.hidden
+      viewer.tab?.hidden ||
+      viewer.panel?.hidden
     ) {
       return false;
     }
