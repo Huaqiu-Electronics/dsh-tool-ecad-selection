@@ -308,7 +308,7 @@ test('aligns the card, keeps details open, and projects only requested pad data'
   const composer = page.getByTestId('composer-card').element();
   for (const width of [960, 360]) {
     await page.viewport(width, 640);
-    expect(trigger.element().getBoundingClientRect().left).toBeCloseTo(
+    expect(trigger.element().parentElement?.getBoundingClientRect().left).toBeCloseTo(
       composer.getBoundingClientRect().left,
     );
   }
@@ -337,6 +337,53 @@ test('aligns the card, keeps details open, and projects only requested pad data'
   await panel.getByRole('button', { name: 'Remove R2 from selection' }).click();
   await expect.element(panel).toBeVisible();
   expect(manager.getCurrent()?.items.map((item) => item.id)).toEqual(['r1']);
+  await page.getByRole('button', { name: '清空全部选区' }).click();
+  expect(viewer.applySelection).toHaveBeenLastCalledWith([]);
+  expect(manager.getCurrent()).toBeUndefined();
+});
+
+test('groups symbol units only in the card and removes all selected units in one update', async () => {
+  const manager = new ViewerSelectionManager(document);
+  const container = document.body.appendChild(document.createElement('div'));
+  const card = container.appendChild(document.createElement('div'));
+  card.style.marginBlockStart = '320px';
+  const viewer = mountViewer(container, 'C:/boards/board.kicad_sch', 'schematic');
+  const root = createRoot(card);
+  cleanup = () => {
+    root.unmount();
+    manager.dispose();
+    container.remove();
+  };
+  root.render(<SelectionDock reader={manager} remove={manager.remove} />);
+  const symbol = (id: string, reference: string, number: string): SelectedItem => ({
+    kind: 'schematic-symbol',
+    id,
+    reference,
+    data: { value: 'RV1126B', pins: [{ number }, { number: '9' }] },
+  });
+  const items = [
+    symbol('a', 'U1', '1'),
+    symbol('b', 'U1', '2'),
+    symbol('c', 'U?', '3'),
+    symbol('d', 'U?', '4'),
+  ];
+  viewer.handlers.onCommit({ mode: 'replace', items });
+  const trigger = page.getByRole('button', { name: '3 Schematic symbols selected · U1, U?, U?' });
+  const clear = page.getByRole('button', { name: '清空全部选区' });
+  await expect.element(clear).toBeVisible();
+  expect(clear.element().getBoundingClientRect().left).toBeGreaterThanOrEqual(
+    trigger.element().getBoundingClientRect().right,
+  );
+  await trigger.click();
+  const panel = page.getByRole('region', { name: 'Schematic selection details' });
+  await expect.element(panel.getByText('引脚（3）')).toBeVisible();
+  expect(manager.getCurrent()?.items).toEqual(items);
+  await panel.getByRole('button', { name: 'Remove U1 from selection' }).click();
+  expect(viewer.applySelection).toHaveBeenCalledTimes(2);
+  expect(viewer.applySelection).toHaveBeenLastCalledWith(items.slice(2));
+  await clear.click();
+  expect(viewer.applySelection).toHaveBeenLastCalledWith([]);
+  await expect.element(clear).not.toBeInTheDocument();
 });
 
 test('shows schematic properties and opens the selected symbol pin list', async () => {
