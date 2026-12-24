@@ -47,6 +47,48 @@ function sameDrawing(a: MountedViewer, b: MountedViewer): boolean {
   );
 }
 
+function sameSelectionSource(viewer: MountedViewer, snapshot: SelectionSnapshot): boolean {
+  const source = viewer.registration.source;
+  const sameFilePath =
+    sameFile(source.filePath, snapshot.source.filePath) ||
+    (!source.filePath && !snapshot.source.filePath);
+  return (
+    source.kind === snapshot.source.kind &&
+    source.sheetPath === snapshot.source.sheetPath &&
+    sameFilePath
+  );
+}
+
+function removeSelectionItems(
+  items: readonly SelectedItem[],
+  removedItems: readonly SelectedItemRef[],
+): readonly SelectedItem[] {
+  const remaining = new Map(items.map((item) => [selectionKey(item), item]));
+  for (const item of removedItems) {
+    remaining.delete(selectionKey(item));
+  }
+  return Array.from(remaining.values());
+}
+
+function applySelectionOperation(
+  previous: readonly SelectedItem[],
+  operation: SelectionOperation,
+): readonly SelectedItem[] {
+  const selected = new Map(previous.map((item) => [selectionKey(item), item]));
+
+  if (operation.mode === 'remove') {
+    for (const item of operation.items) {
+      selected.delete(selectionKey(item));
+    }
+    return Array.from(selected.values());
+  }
+
+  for (const item of operation.items) {
+    selected.set(selectionKey(item), item);
+  }
+  return Array.from(selected.values());
+}
+
 function getEditorTab(canvas: HTMLCanvasElement): HTMLElement | null {
   const host = canvas.closest('[data-dockkit-content]')?.parentElement;
   return host?.hasAttribute('data-dockkit-host') ? host : null;
@@ -79,10 +121,14 @@ export class ViewerSelectionManager implements PreviewSelectionReader {
     };
   };
 
-  remove = (snapshot: SelectionSnapshot, item: SelectedItemRef): void => {
-    if (this.currentSelection === snapshot && this.activeViewer !== undefined) {
-      this.commit(this.activeViewer, { mode: 'remove', items: [item] });
+  remove = (snapshot: SelectionSnapshot, items: readonly SelectedItemRef[]): void => {
+    if (this.currentSelection !== snapshot) {
+      return;
     }
+
+    const nextItems = removeSelectionItems(snapshot.items, items);
+    this.applySelectionToViewer(snapshot, nextItems);
+    this.publishSelection(snapshot.source, nextItems);
   };
 
   dispose(): void {
@@ -300,19 +346,9 @@ export class ViewerSelectionManager implements PreviewSelectionReader {
     if (!this.activateViewer(viewer)) {
       return;
     }
-    const selected = new Map(previous.map((item) => [selectionKey(item), item]));
-    if (operation.mode === 'remove') {
-      for (const item of operation.items) {
-        selected.delete(selectionKey(item));
-      }
-    } else {
-      for (const item of operation.items) {
-        selected.set(selectionKey(item), item);
-      }
-    }
-    const items: readonly SelectedItem[] = Array.from(selected.values());
+    const items = applySelectionOperation(previous, operation);
     viewer.controller?.applySelection(items);
-    this.publish(items.length > 0 ? { source: viewer.registration.source, items } : undefined);
+    this.publishSelection(viewer.registration.source, items);
   }
 
   private clearSelection(): void {
@@ -328,5 +364,22 @@ export class ViewerSelectionManager implements PreviewSelectionReader {
     for (const listener of this.listeners) {
       listener(snapshot);
     }
+  }
+
+  private applySelectionToViewer(
+    snapshot: SelectionSnapshot,
+    items: readonly SelectedItem[],
+  ): void {
+    const viewer = this.activeViewer;
+    if (viewer && sameSelectionSource(viewer, snapshot)) {
+      viewer.controller?.applySelection(items);
+    }
+  }
+
+  private publishSelection(
+    source: SelectionSnapshot['source'],
+    items: readonly SelectedItem[],
+  ): void {
+    this.publish(items.length > 0 ? { source, items } : undefined);
   }
 }

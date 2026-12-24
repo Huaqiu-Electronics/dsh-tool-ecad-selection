@@ -1,5 +1,5 @@
 import type { ReactElement } from 'react';
-import { useId, useRef, useState, useSyncExternalStore } from 'react';
+import { useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 
 import type {
   PreviewSelectionReader,
@@ -9,10 +9,12 @@ import type {
 } from '../selection.ts';
 import { selectionKey } from '../selection.ts';
 import { FootprintDetails } from './details/footprint-details.tsx';
+import { groupSelection } from './details/group-selection.ts';
 import { PcbRoutingDetails } from './details/pcb-routing-details.tsx';
 import { SchematicDetails } from './details/schematic-details.tsx';
 
 type PanelState = 'closed' | 'preview' | 'pinned';
+type RemoveItems = (snapshot: SelectionSnapshot, items: readonly SelectedItemRef[]) => void;
 
 function itemLabel(item: SelectedItem): string {
   if (item.kind === 'pcb-track' || item.kind === 'pcb-via') {
@@ -35,7 +37,7 @@ export function SelectionDock({
   remove,
 }: {
   reader: PreviewSelectionReader;
-  remove?: (snapshot: SelectionSnapshot, item: SelectedItemRef) => void;
+  remove?: RemoveItems;
 }): ReactElement | null {
   const snapshot = useSyncExternalStore(reader.subscribeCurrent, reader.getCurrent);
   if (!snapshot?.items.length) {
@@ -50,19 +52,20 @@ function SelectedItemsCard({
   remove,
 }: {
   snapshot: SelectionSnapshot;
-  remove: ((snapshot: SelectionSnapshot, item: SelectedItemRef) => void) | undefined;
+  remove: RemoveItems | undefined;
 }): ReactElement {
   const [panel, setPanel] = useState<PanelState>('closed');
   const triggerRef = useRef<HTMLButtonElement>(null);
   const id = useId();
 
-  const { items, source } = snapshot;
+  const { source } = snapshot;
+  const items = useMemo(() => groupSelection(snapshot.items), [snapshot.items]);
   const open = panel !== 'closed';
   const drawing = source.kind === 'schematic' ? 'Schematic' : 'PCB';
   const unit =
     source.kind === 'schematic'
       ? 'symbol'
-      : items.every((item) => item.kind === 'pcb-footprint')
+      : items.every(({ item }) => item.kind === 'pcb-footprint')
         ? 'footprint'
         : 'object';
   const fileName = source.filePath?.split(/[\\/]/u).at(-1);
@@ -91,27 +94,75 @@ function SelectedItemsCard({
           }
         }}
       >
-        <button
-          aria-controls={open ? id : undefined}
-          aria-expanded={open}
-          ref={triggerRef}
-          type="button"
+        <div
           style={{
-            background: 'transparent',
-            color: 'inherit',
+            display: 'inline-flex',
+            boxSizing: 'border-box',
+            maxInlineSize: '100%',
+            alignItems: 'stretch',
+            verticalAlign: 'middle',
             border: '1px solid currentColor',
             borderRadius: 8,
-            padding: '4px 8px',
-            textAlign: 'start',
-            cursor: 'pointer',
           }}
-          onClick={() => setPanel((state) => (state === 'pinned' ? 'closed' : 'pinned'))}
-          onFocus={() => setPanel(showPreview)}
         >
-          {items.length} {drawing} {unit}
-          {items.length === 1 ? '' : 's'} selected · {items.slice(0, 4).map(itemLabel).join(', ')}
-          {items.length > 4 ? ' +' + String(items.length - 4) : ''}
-        </button>
+          <button
+            aria-controls={open ? id : undefined}
+            aria-expanded={open}
+            ref={triggerRef}
+            type="button"
+            style={{
+              background: 'transparent',
+              color: 'inherit',
+              border: 0,
+              minInlineSize: 0,
+              overflowWrap: 'anywhere',
+              borderRadius: 8,
+              padding: '4px 8px',
+              textAlign: 'start',
+              cursor: 'pointer',
+            }}
+            onClick={() => setPanel((state) => (state === 'pinned' ? 'closed' : 'pinned'))}
+            onFocus={() => setPanel(showPreview)}
+          >
+            {items.length} {drawing} {unit}
+            {items.length === 1 ? '' : 's'} selected ·{' '}
+            {items
+              .slice(0, 4)
+              .map(({ item }) => itemLabel(item))
+              .join(', ')}
+            {items.length > 4 ? ' +' + String(items.length - 4) : ''}
+          </button>
+          {remove ? (
+            <button
+              aria-label="清空全部选区"
+              title="清空全部选区"
+              type="button"
+              style={{
+                display: 'grid',
+                placeItems: 'center',
+                flex: '0 0 32px',
+                minBlockSize: 28,
+                padding: 0,
+                border: 0,
+                borderInlineStart: '1px solid var(--dsw-alias-border-l2, currentColor)',
+                borderRadius: '0 7px 7px 0',
+                background: 'transparent',
+                color: 'inherit',
+                cursor: 'pointer',
+              }}
+              onClick={() => remove(snapshot, snapshot.items)}
+            >
+              <svg aria-hidden="true" height="16" viewBox="0 0 16 16" width="16">
+                <path
+                  d="M4 4l8 8M12 4l-8 8"
+                  stroke="currentColor"
+                  strokeLinecap="round"
+                  strokeWidth="1.75"
+                />
+              </svg>
+            </button>
+          ) : null}
+        </div>
         {open ? (
           <div
             aria-label={drawing + ' selection details'}
@@ -138,28 +189,53 @@ function SelectedItemsCard({
           >
             {fileName ? <p>{fileName}</p> : null}
             <ul style={{ margin: 0, paddingInlineStart: 24 }}>
-              {items.map((item) => (
+              {items.map(({ item, members }) => (
                 <li key={selectionKey(item)}>
-                  {itemLabel(item)}
-                  {remove ? (
-                    <button
-                      aria-label={'Remove ' + itemLabel(item) + ' from selection'}
-                      type="button"
-                      style={{
-                        marginInlineStart: 8,
-                        border: 0,
-                        background: 'transparent',
-                        color: 'inherit',
-                        cursor: 'pointer',
-                      }}
-                      onClick={() => {
-                        triggerRef.current?.focus();
-                        remove(snapshot, item);
-                      }}
-                    >
-                      ×
-                    </button>
-                  ) : null}
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 8,
+                      minBlockSize: 32,
+                    }}
+                  >
+                    <span style={{ minInlineSize: 0, overflowWrap: 'anywhere' }}>
+                      {itemLabel(item)}
+                    </span>
+                    {remove ? (
+                      <button
+                        aria-label={'Remove ' + itemLabel(item) + ' from selection'}
+                        title={'Remove ' + itemLabel(item) + ' from selection'}
+                        type="button"
+                        style={{
+                          display: 'grid',
+                          placeItems: 'center',
+                          flex: '0 0 28px',
+                          inlineSize: 28,
+                          blockSize: 28,
+                          padding: 0,
+                          border: 0,
+                          background: 'transparent',
+                          color: 'inherit',
+                          cursor: 'pointer',
+                        }}
+                        onClick={() => {
+                          triggerRef.current?.focus();
+                          remove(snapshot, members);
+                        }}
+                      >
+                        <svg aria-hidden="true" height="16" viewBox="0 0 16 16" width="16">
+                          <path
+                            d="M4 4l8 8M12 4l-8 8"
+                            stroke="currentColor"
+                            strokeLinecap="round"
+                            strokeWidth="1.75"
+                          />
+                        </svg>
+                      </button>
+                    ) : null}
+                  </div>
                   {item.kind === 'schematic-symbol' ? (
                     <SchematicDetails data={item.data} showPins={items.length === 1} />
                   ) : null}
